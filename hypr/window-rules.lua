@@ -263,6 +263,23 @@ local function build_effects(rule, allow_dynamic)
   return effects
 end
 
+-- The same effects, matched by the rule's own tag instead of its class and
+-- title. Once a rule adds a tag, Hyprland applies the static rules that match
+-- on tags again after every other rule, so a default such as Omarchy's
+-- floating-window size would otherwise replace this rule's size and position.
+-- Registered after every rule, these keep the plugin's last-match-wins order.
+-- Returns nil when the rule has no effect besides its tag.
+local function build_tag_effects(rule, allow_dynamic)
+  local effects = build_effects(rule, allow_dynamic)
+  effects.tag = nil
+  effects.name = nil
+  if next(effects) == nil then
+    return nil
+  end
+  effects.name = "window-rules/" .. rule.id .. "/tagged"
+  return effects
+end
+
 local function is_on_visible_workspace(window)
   return window ~= nil and window.workspace ~= nil and window.workspace.visible == true
 end
@@ -765,6 +782,7 @@ local function load_impl(path)
   end
 
   local o_api = _G.o
+  local tagged = {}
   for i = 1, #validation.rules do
     local entry = validation.rules[i]
     if entry.status ~= "ok" then
@@ -779,6 +797,11 @@ local function load_impl(path)
           add_error(rule.id, "register-failed", tostring(reg_err), i)
         else
           state.rules_count = state.rules_count + 1
+
+          local tag_effects = build_tag_effects(rule, has_dynamic)
+          if tag_effects then
+            tagged[#tagged + 1] = { index = i, id = rule.id, effects = tag_effects }
+          end
 
           local ws_type = rule.workspace.type
           if ws_type == "id" or ws_type == "special" then
@@ -798,6 +821,14 @@ local function load_impl(path)
           end
         end
       end
+    end
+  end
+
+  for i = 1, #tagged do
+    local entry = tagged[i]
+    local reg_ok, reg_err = pcall(o_api.window, { tag = "window-rules:" .. entry.id }, entry.effects)
+    if not reg_ok then
+      add_error(entry.id, "register-failed", tostring(reg_err), entry.index)
     end
   end
 

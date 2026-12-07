@@ -23,8 +23,12 @@ local function write_file(path, content)
   f:close()
 end
 
+-- Reads ---@class blocks and their ---@field lines. A class block may end in
+-- `local <table> = {}`; later `function <table>.<name>(` lines (how newer
+-- stubs declare overloaded functions such as hl.on) add fields to that class.
 local function parse_stub_classes(text)
   local classes = {}
+  local tables = {}
   local current = nil
   for line in (text .. "\n"):gmatch("([^\n]*)\n") do
     local cls = line:match("^%-%-%-@class%s+([%w_%.]+)")
@@ -36,6 +40,14 @@ local function parse_stub_classes(text)
       if field and current then
         current[field] = ftype
       elseif not line:match("^%-%-%-") and line:match("%S") then
+        local table_name = line:match("^local%s+([%w_]+)%s*=%s*{}")
+        if table_name and current then
+          tables[table_name] = current
+        end
+        local owner, fn = line:match("^function%s+([%w_]+)%.([%w_]+)%s*%(")
+        if owner and tables[owner] and tables[owner][fn] == nil then
+          tables[owner][fn] = "fun(...)"
+        end
         current = nil
       end
     end
@@ -204,6 +216,7 @@ end
 local function setup_stubs(monitors)
   local calls = {
     window_rules = {},
+    tag_rules = {},
     dispatches = {},
     subscriptions = {},
   }
@@ -215,7 +228,10 @@ local function setup_stubs(monitors)
 
   _G.o = {
     window = function(match, effects)
-      calls.window_rules[#calls.window_rules + 1] = { match = match, effects = effects }
+      -- Rules matched by the plugin's own tag re-apply effects after Hyprland's
+      -- tag recheck; they are recorded apart so window_rules keeps one entry per rule.
+      local list = match.tag ~= nil and calls.tag_rules or calls.window_rules
+      list[#list + 1] = { match = match, effects = effects }
     end,
     workspaces = {
       slots = 10,

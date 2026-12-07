@@ -28,6 +28,7 @@ local function make_env(opts)
   opts = opts or {}
   local calls = {
     window_rules = {},
+    tag_rules = {},
     dispatches = {},
     focus_slots = {},
     subscriptions = {},
@@ -68,7 +69,10 @@ local function make_env(opts)
       if opts.on_window then
         opts.on_window(match, effects)
       end
-      calls.window_rules[#calls.window_rules + 1] = { match = match, effects = effects }
+      -- Rules matched by the plugin's own tag re-apply effects after Hyprland's
+      -- tag recheck; they are recorded apart so window_rules keeps one entry per rule.
+      local list = match.tag ~= nil and calls.tag_rules or calls.window_rules
+      list[#list + 1] = { match = match, effects = effects }
     end,
     workspaces = {
       slots = 10,
@@ -247,12 +251,165 @@ H.test("mapping to o.window emits only applicable effects and silent suffix", fu
 
   local desc = decode_describe()
   H.assert_eq(desc.loaded, true)
-  H.assert_eq(desc.loaderVersion, "1.0.0")
+  H.assert_eq(desc.loaderVersion, "1.0.1")
   H.assert_eq(desc.schema, 1)
   H.assert_eq(desc.revision, 5)
   H.assert_eq(desc.rules, 3)
   H.assert_eq(desc.dynamic, 0)
   H.assert_eq(#desc.errors, 0)
+end)
+
+H.test("each rule with effects also registers them matched by its own tag, after every rule", function()
+  local order = {}
+  local mon = { name = "DP-1", block = 1, x = 0, y = 0 }
+  local env = make_env({
+    monitors = { ["desc:Vendor Model Serial"] = mon },
+    on_window = function(_match, effects)
+      order[#order + 1] = effects.name
+      if effects.name == "window-rules/broken" or effects.name == "window-rules/twin-fails/tagged" then
+        error("unsupported effect")
+      end
+    end,
+  })
+  local doc = {
+    version = 1,
+    rules = setmetatable({
+      {
+        id = "chat",
+        name = "Chat",
+        match = { class = "^chat$" },
+        workspace = { type = "id", id = 1 },
+        follow = false,
+        layout = "float",
+        size = { 1000, 600 },
+        position = { type = "center" },
+      },
+      { id = "bare", name = "Bare", match = { class = "^bare$" } },
+      { id = "broken", name = "Broken", match = { class = "^broken$" }, layout = "float" },
+      {
+        id = "slot",
+        name = "Slot",
+        match = { class = "^slot$" },
+        workspace = { type = "monitor-slot", monitor = "desc:Vendor Model Serial", slot = 2 },
+        opacity = 0.9,
+      },
+      { id = "twin-fails", name = "Twin fails", match = { class = "^tf$" }, pin = true },
+    }, json.array_mt),
+  }
+
+  with_temp_rules(doc, function(path)
+    H.assert_true(loader.load(path))
+  end)
+
+  H.assert_deep_eq(order, {
+    "window-rules/chat",
+    "window-rules/bare",
+    "window-rules/broken",
+    "window-rules/slot",
+    "window-rules/twin-fails",
+    "window-rules/chat/tagged",
+    "window-rules/slot/tagged",
+    "window-rules/twin-fails/tagged",
+  }, "tag-matched rules follow every rule, in rule order, and skip rules without effects or registration")
+
+  H.assert_eq(#env.calls.window_rules, 4)
+  H.assert_eq(#env.calls.tag_rules, 2)
+
+  local chat = env.calls.tag_rules[1]
+  H.assert_deep_eq(chat.match, { tag = "window-rules:chat" })
+  H.assert_deep_eq(chat.effects, {
+    name = "window-rules/chat/tagged",
+    workspace = "1 silent",
+    float = true,
+    size = { 1000, 600 },
+    center = true,
+  })
+
+  local slot = env.calls.tag_rules[2]
+  H.assert_deep_eq(slot.match, { tag = "window-rules:slot" })
+  H.assert_deep_eq(slot.effects, {
+    name = "window-rules/slot/tagged",
+    workspace = "unset",
+    opacity = "0.9",
+  })
+
+  local desc = decode_describe()
+  H.assert_eq(desc.rules, 4, "a failed tag-matched registration keeps its rule")
+  H.assert_eq(#desc.errors, 2)
+  H.assert_eq(desc.errors[1].id, "broken")
+  H.assert_eq(desc.errors[1].code, "register-failed")
+  H.assert_eq(desc.errors[2].id, "twin-fails")
+  H.assert_eq(desc.errors[2].index, 5)
+  H.assert_eq(desc.errors[2].code, "register-failed")
+end)
+
+-- Hyprland applies every matching rule in order, then, when a rule added a tag,
+-- applies the matching tag-based rules once more (WindowRuleApplicator's
+-- recheckStaticRules). A default sizing every floating-window-tagged window
+-- must not replace the size and position of a plugin rule loaded after it.
+H.test("a plugin rule keeps its size and position over earlier tag-based defaults", function()
+  local registered = {
+    { match = { class = "^(App)$" }, effects = { tag = "+floating-window" } },
+    { match = { tag = "floating-window" }, effects = { float = true, size = { 875, 600 }, center = true } },
+  }
+  make_env({
+    on_window = function(match, effects)
+      registered[#registered + 1] = { match = match, effects = effects }
+    end,
+  })
+
+  local doc = {
+    version = 1,
+    rules = setmetatable({
+      {
+        id = "app",
+        name = "App",
+        match = { mode = "apps", classes = { "App" }, title = "", titleMode = "exact", initial = false },
+        layout = "float",
+        size = { 1000, 600 },
+        position = { type = "at", x = 40, y = 60 },
+      },
+    }, json.array_mt),
+  }
+  with_temp_rules(doc, function(path)
+    H.assert_true(loader.load(path))
+  end)
+
+  local window = { class = "App", tags = {} }
+  local result = {}
+  local function matches(match)
+    if match.tag then
+      return window.tags[match.tag] == true
+    end
+    return window.class:match(match.class) ~= nil
+  end
+  local function apply(effects)
+    if type(effects.tag) == "string" then
+      window.tags[effects.tag:sub(2)] = true
+    end
+    if effects.size then
+      result.size = effects.size
+    end
+    if effects.center then
+      result.position = "center"
+    elseif effects.move then
+      result.position = effects.move
+    end
+  end
+
+  for i = 1, #registered do
+    if matches(registered[i].match) then
+      apply(registered[i].effects)
+    end
+  end
+  for i = 1, #registered do
+    if registered[i].match.tag and matches(registered[i].match) then
+      apply(registered[i].effects)
+    end
+  end
+
+  H.assert_deep_eq(result.size, { 1000, 600 })
+  H.assert_deep_eq(result.position, { 40, 60 })
 end)
 
 H.test("mapping to o.window compiles apps, exact-title and initial match tables", function()
