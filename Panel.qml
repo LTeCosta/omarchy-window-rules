@@ -705,10 +705,16 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(value, _modifiers) { root.textKey(value) }
 
+      // The clip reaches a little past the content on each side: under
+      // fractional scaling a clip edge that falls on a bordered item's edge
+      // rounds inward and hides its one-pixel border (the summary tiles).
       Flickable {
         id: scroller
+        readonly property real clipSlack: 2
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.leftMargin: -clipSlack
+        anchors.rightMargin: -clipSlack
         anchors.top: parent.top
         anchors.bottom: footerArea.top
         anchors.bottomMargin: footerArea.visible ? Style.space(10) : 0
@@ -721,7 +727,8 @@ Panel {
 
         Column {
           id: body
-          width: scroller.width
+          x: scroller.clipSlack
+          width: scroller.width - 2 * scroller.clipSlack
           spacing: Style.space(10)
 
           PanelHero {

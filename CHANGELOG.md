@@ -5,6 +5,9 @@
 ### Loader
 - Rules keep their layout, size and position on windows that Omarchy floats with the `floating-window` tag (such as Bitwarden): each rule's effects also register matched by its own `window-rules:<id>` tag, after every rule, so Hyprland's second pass over tag-based rules no longer replaces them with the default 875×600 centered float.
 
+### Panel
+- The first summary tile keeps its left border under fractional display scaling: the scrolling area clips 2 px past the content on each side.
+
 ### Tests
 - The stub contract check reads functions that newer Hyprland stubs declare outside the `HL.API` field list, such as `hl.on`.
 
