@@ -5,7 +5,7 @@ An [Omarchy](https://omarchy.org) bar widget and Hyprland Lua loader for decidin
 - Capture the focused window (from the panel or a key binding) or pick any open window to pre-fill a new rule matching its exact window class.
 - Match windows by one or more exact app classes or an RE2 regular expression, optionally filter by exact or regex title, match the class and title the window opened with (`initial_class` / `initial_title`), or apply a rule once when the title starts matching after opening (`match.titleChanges`).
 - Target the current workspace on the focused display, a workspace number, a special workspace, a display slot on a specific monitor, or a custom Lua resolver.
-- Control layout (**Tile** or **Float**), size, corner-anchored monitor-relative position or centering, display, fullscreen, maximize, pin, initial focus, focus (**Follow** or **Stay**), and opacity.
+- Control layout (**Tile** or **Float**), size, corner-anchored monitor-relative position or centering, display, fullscreen, maximize, ignoring app maximize requests, pin, initial focus, focus (**Follow** or **Stay**), and opacity.
 - Rules live in plain JSON in the plugin's state directory with an atomic writer lock, full-content conflict checks, and an automatic backup of the last valid file.
 
 ## Install
@@ -83,7 +83,7 @@ The icon highlights when the loader is not running, the rules file is invalid or
   - **MATCH** (right-side meta: `matches <N> window(s), approximately` or `no preview`): **Match by** (**Apps** / **Regex**), **Search open apps** multi-select and **Window class, such as org.example.App** + **Add** row (or **Window class, as a regular expression** in **Regex** mode), **Title** (**Off** / **Exact** / **Regex**) and title field, **Opened with** (`match.initial`), and **Also when the title changes** (`match.titleChanges`, shown while **Title** is not **Off** and **Opened with** is off). See **Matching** below.
   - **PLACEMENT**: **Open on** dropdown (**Anywhere**, **Current workspace**, **Workspace**, **Special workspace**, **Display slot**, **Resolver**), target-specific fields (**Workspace** `1`–`9999`, **Name** for special workspace, **Display** + **Slot** `1`–`10`, or **Resolver** + argument stepper `1`–`99` labeled by the resolver's `arg_label` or **Argument**), and **Focus** (**Follow** / **Stay**, shown when **Open on** is neither **Anywhere** nor **Current workspace**).
   - **WINDOW**: **Layout** (**Default** / **Tile** / **Float**), **Set size** (**Width**, **Height** in `px`, `1`–`16384`), **Position** (**Default** / **Center** / **At** with **From** corner — **Top left**, **Top right**, **Bottom left**, **Bottom right** — and edge-aware **X**, **Y** in `px`, `0`–`16384`, whose detail lines name the edge each offset counts from: `From the left edge` / `From the right edge` and `From the top edge` / `From the bottom edge`; changing **From** keeps **X** and **Y**, and switching away from **At** and back restores both the corner and offsets), and **Set display** (**Display**, chosen by description). Setting size or position when **Layout** is not **Float** shows a non-blocking warning (`Size and position only apply to floating windows`).
-  - **STATE**: **Enabled**, **Fullscreen**, **Maximize** (cannot be enabled together with **Fullscreen**), **Pin to every workspace**, **No initial focus**, and **Set opacity** (**Opacity**, `5`–`100` `%`, stored as `0.05`–`1.0`).
+  - **STATE**: **Enabled**, **Fullscreen**, **Maximize** (cannot be enabled together with **Fullscreen**), **Ignore app maximize requests** (detail `The app cannot maximize this window itself`; starts off for new and captured rules, is shown for every rule including `titleChanges` rules, and does not conflict with **Maximize**, since **Maximize** sets the compositor's own state while this blocks the app's maximize and un-maximize requests from map on), **Pin to every workspace**, **No initial focus**, and **Set opacity** (**Opacity**, `5`–`100` `%`, stored as `0.05`–`1.0`).
   - Validation errors appear under the field they belong to, and **Save** stays disabled until the rule is valid (and the plugin's state directory is ready). Saving reloads Hyprland so rules apply to windows opened afterward (and to open windows whose title later matches a rule with **Also when the title changes**); **saving itself does not move or restyle windows that are already open**.
 - **Footer buttons** (pinned below the scrollable body, equal-width buttons per view):
   - **List (no pending changes)**: **Capture** (tooltip `Capture focused window`), **Pick window** (tooltip `Capture another window`), **New rule**.
@@ -213,7 +213,7 @@ Switch **Match by** to **Regex** (`match.mode: "regex"`) when you need a pattern
   - **Editor visibility and validation**: shown in **MATCH** only while **Title** is not **Off** and **Opened with** is off. Switching **Title** to **Off** or turning **Opened with** on clears `titleChanges` automatically, while switching between **Exact** and **Regex** keeps it. Emptying the title text keeps the toggle visible and shows `Needs a title to match, with Opened with off` (`invalid-flag`). In `rules.json`, `titleChanges: true` is valid only with a non-empty `match.title` and `match.initial` not `true`; otherwise validation fails with `invalid-flag`. `titleChanges` does not make a rule dynamic: the **DYNAMIC** summary tile counts a rule by its target alone.
   - **How the loader applies it**: the rule is registered natively via `o.window` (so it applies natively when the title already matches at map, and Hyprland evaluates its dynamic effects such as `opacity`). When at least one enabled rule has `match.titleChanges: true` and both `required_api` and `title_api` are available, the loader also subscribes to `window.title`, `window.update_rules`, and `window.close`. On `window.title` (which fires before Hyprland re-evaluates rules), a `titleChanges` rule counts as already handled if the window carries `window-rules-applied:<id>` or `window-rules:<id>` (with or without `*`), so rules that matched at map, on an earlier title change, or before a reload are never re-applied; if the window carries `window-rules:<id>` without `window-rules-applied:<id>`, the loader dispatches `+window-rules-applied:<id>` at that point (recording any failure against that rule) so a reload after the title stops matching never applies the rule a second time. On the following `window.update_rules` (after Hyprland adds `window-rules:<id>*` tags for any newly matching rules), the loader applies every newly matched `titleChanges` rule **once per window**, combining them in registration order so **the last matching rule wins** for each effect, via Hyprland dispatchers in this order:
     1. **Tag**: `hl.dsp.window.tag` with `+window-rules-applied:<id>` for each newly matched rule — a separate marker tag that no rule matches and that stays on the window across dynamic-tag resets and reloads. The rule's own `window-rules:<id>` tag is still added by Hyprland while the rule matches, so the rule's tag-matched copy (`opacity` and other tag effects) follows the title like the native rule.
-    2. **Normal state**: when the newly applied rules set a layout, size, or position and none of them asks for fullscreen or maximize, and the window's internal (`fullscreen`) or client (`fullscreen_client`) fullscreen state is non-zero, `hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "set" })` returns the window to the normal state so a window opened maximized by its client (such as Electron apps) can be floated, resized, and moved (Hyprland refuses to move or resize a fullscreen or maximized window). A rule that asks for fullscreen or maximize itself is never undone, and rules setting none of layout, size, or position leave the client's state alone; failures are recorded against that rule like every other step. (At map, native Hyprland behavior applies static float, size, and move effects and then honors any maximize or fullscreen request from the client; the loader does not change that on `window.open`.)
+    2. **Normal state**: when the newly applied rules set a layout, size, or position and none of them asks for fullscreen or maximize, and the window's internal (`fullscreen`) or client (`fullscreen_client`) fullscreen state is non-zero, `hl.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "set" })` returns the window to the normal state so a window opened maximized by its client (such as Electron apps) can be floated, resized, and moved (Hyprland refuses to move or resize a fullscreen or maximized window). A rule that asks for fullscreen or maximize itself is never undone, and rules setting none of layout, size, or position leave the client's state alone; failures are recorded against that rule like every other step. (At map, native Hyprland behavior applies static float, size, and move effects and then honors any maximize or fullscreen request from the client unless a rule matching at map sets `ignoreMaximize: true`, which emits `suppress_event = "maximize"` — Hyprland reads it at map and then blocks every maximize and un-maximize request from the app for the life of the window, so the static float, size, and move hold; the loader does not change client maximize requests on `window.open`, and a rule that matches only after a title change gives no suppression at all, though this step already returns a maximized window to the normal state when a rule places it.)
     3. **Layout**: `hl.dsp.window.float` (`"on"` for **Float**, `"off"` for **Tile**).
     4. **Size**: `hl.dsp.window.resize` (`relative = false`), sent only when the window is floating after the layout step (a tiled window keeps its split, as at map).
     5. **Monitor**: `hl.dsp.window.move` with `monitor = "desc:…"` and `follow = false` (it never takes focus) — applied before position so anchored positions are measured on the destination display.
@@ -278,6 +278,7 @@ After every rule, each registered rule with an effect besides its tag registers 
 - **Position** is resolved independently of the workspace target: the effective position is taken from the **last** matching tagged rule whose `position.type` is not `"none"`.
   - For static registration (and tag-matched re-registration), **At** emits `move = { x, y }` for `"top-left"`, and uses Hyprland's monitor-relative move expressions for other corners: `"monitor_w-window_w-<x>"` for `top-right`/`bottom-right` and `"monitor_h-window_h-<y>"` for `bottom-left`/`bottom-right`, with plain numbers on the other axis (for example, `move = { "monitor_w-window_w-30", "monitor_h-window_h-22" }` for `"bottom-right"` at `30, 22`).
   - After a workspace move that succeeds (and when applying a `titleChanges` rule), if the window is floating (`window.floating ~= false`), `reapply_position` reapplies **Center** (via `hl.dsp.window.center`, when available) or **At** (via `hl.dsp.window.move`). For `"top-left"`, it adds the destination monitor's `x` and `y` origin. For right or bottom anchors, it computes the destination monitor's logical size from its physical mode pixels (`round(width / scale)` and `round(height / scale)`, swapping width and height for an odd `transform`), reads the window's logical size from `hl.get_window(...).size` (falling back to the event window's `size`), evaluates `mon_w - win_w - x` (for `*-right`) and `mon_h - win_h - y` (for `bottom-*`), and adds the destination monitor's `x` and `y` origin; if either size is unknown, no move is dispatched and the window keeps its place. If a workspace move dispatch fails (`{ ok = false }`, or raises an error on the title path) on either `window.open` (static fallback or dynamic target) or `window.title`, the window keeps its place: the loader does not reapply the position on the target's monitor and does not increment `counters.moved`.
+- **Ignoring app maximize requests** (`ignoreMaximize: true`): emits `suppress_event = "maximize"` in both the rule's own static effects and its tag-matched re-registration (it is not dynamic and does not affect the **DYNAMIC** summary tile or `describe().dynamic`). Hyprland reads `suppress_event` only when the window maps, and from then on blocks every maximize and un-maximize request from the app for the life of the window. A rule that matches only after a title change (through `match.titleChanges`) therefore gives no suppression at all — the editor still shows the toggle for such rules, while the title-change path already returns a maximized window to the normal state when a rule places it. As with every other boolean effect flag (`fullscreen`, `maximize`, `pin`, `noInitialFocus`, `ignoreMaximize`), the loader emits nothing when a flag is `false`, so leaving a flag off on a later rule never cancels an earlier matching rule's flag that is on; for `suppress_event` specifically, Hyprland accumulates values across matching rules and nothing can clear it once a matching rule sets it, not even a hand-written Hyprland rule. `ignoreMaximize: true` does not conflict with `maximize: true` (`maximize` sets the compositor's own state, while `ignoreMaximize` blocks the app's own requests).
 
 Rules apply to windows opened after Hyprland loads them (and to open windows whose title later starts matching a rule with `match.titleChanges: true`); saving changes or reloading Hyprland does not move windows that are already open.
 
@@ -295,12 +296,12 @@ Rules apply to windows opened after Hyprland loads them (and to open windows who
 
 ### Worked example: Microsoft Teams compact meeting window
 
-Suppose a rule `teams` sends every `teams-for-linux` window to workspace `1`, while you want secondary Teams windows (which open with initial title `Microsoft Teams`) to stay on whichever workspace is active and the compact meeting window (whose title changes after opening to `Meeting compact view | <meeting> | Microsoft Teams`) to float in the bottom-right corner — 30 px from the right edge and 22 px from the bottom edge — on any display size.
+Suppose a rule `teams` sends every `teams-for-linux` window to workspace `1`, while you want the compact meeting window to open on whichever workspace is active, already floating at `402×244` in the bottom-right corner — 30 px from the right edge and 22 px from the bottom edge — on any display size.
 
 Place two rules **after** `teams` in `rules.json`:
 
-1. `teams-secondary`: matches class `teams-for-linux` with exact **Opened with** title `Microsoft Teams` (`initial: true`) and targets **Current workspace** (`{"type":"current"}`), overriding `teams`'s workspace `1` at map.
-2. `teams-meeting`: matches class `teams-for-linux` with **Title** **Regex** `^Meeting compact view.*` (including `.*` because Hyprland title regexes are RE2 full matches) and **Also when the title changes** (`titleChanges: true`), targeting **Current workspace**, **Layout** **Float**, and **Position** **At** **Bottom right** (`x: 30`, `y: 22`).
+1. `teams-meeting-open` (**Teams meeting (open)**): matches class `teams-for-linux` with **Title** **Exact** `Microsoft Teams` and **Opened with** (`initial: true`, without `titleChanges`), targeting **Current workspace** (`{"type":"current"}`), **Layout** **Float**, **Set size** `402×244`, **Position** **At** **Bottom right** (`x: 30`, `y: 22`), and **Ignore app maximize requests** (`ignoreMaximize: true`).
+2. `teams-meeting` (**Teams meeting**): matches class `teams-for-linux` with **Title** **Regex** `^Meeting compact view.*` (including `.*` because Hyprland title regexes are RE2 full matches) and **Also when the title changes** (`titleChanges: true`), with the same workspace, layout, size, and position, and `ignoreMaximize` omitted (`false`).
 
 ```json
 {
@@ -331,8 +332,8 @@ Place two rules **after** `teams` in `rules.json`:
       "noInitialFocus": false
     },
     {
-      "id": "teams-secondary",
-      "name": "Teams secondary",
+      "id": "teams-meeting-open",
+      "name": "Teams meeting (open)",
       "enabled": true,
       "match": {
         "mode": "apps",
@@ -343,15 +344,21 @@ Place two rules **after** `teams` in `rules.json`:
       },
       "workspace": { "type": "current" },
       "follow": true,
-      "layout": "default",
-      "size": null,
-      "position": { "type": "none" },
+      "layout": "float",
+      "size": [402, 244],
+      "position": {
+        "type": "at",
+        "anchor": "bottom-right",
+        "x": 30,
+        "y": 22
+      },
       "monitor": null,
       "fullscreen": false,
       "maximize": false,
       "pin": false,
       "opacity": null,
-      "noInitialFocus": false
+      "noInitialFocus": false,
+      "ignoreMaximize": true
     },
     {
       "id": "teams-meeting",
@@ -368,7 +375,7 @@ Place two rules **after** `teams` in `rules.json`:
       "workspace": { "type": "current" },
       "follow": true,
       "layout": "float",
-      "size": null,
+      "size": [402, 244],
       "position": {
         "type": "at",
         "anchor": "bottom-right",
@@ -386,7 +393,11 @@ Place two rules **after** `teams` in `rules.json`:
 }
 ```
 
-When the compact meeting window opens, `teams-secondary` overrides `teams` with `workspace = "unset"` so the window opens on the focused display's active workspace (the client may open it maximized; at map, Hyprland applies static float, size, and move rules and then honors a client's maximize or fullscreen request, and the loader does not override that on `window.open`). As soon as its title changes to `Meeting compact view | …`, `teams-meeting` applies once via dispatchers, returning the window to the normal state if the client opened it maximized, floating it, and placing it 30 px from the right edge and 22 px from the bottom edge of its current display.
+`teams-meeting-open` places the compact meeting window instantly at map: the window maps with the generic title `Microsoft Teams` and asks to be maximized; because `teams-meeting-open` comes after `teams`, Hyprland applies `workspace = "unset"` and opens the window on the current workspace already floating at `402×244`, 30 px from the right edge and 22 px from the bottom edge, while `ignoreMaximize` (`suppress_event = "maximize"`) keeps the app's maximize request from overriding that placement. `teams-meeting` is the fallback for a compact meeting window that maps with another title and only later gets `Meeting compact view | … | Microsoft Teams`; the title-change path returns a maximized window to the normal state itself before floating, resizing, and placing it, so `teams-meeting` needs no `ignoreMaximize`.
+
+**Why two rules**: merging both into a single regex rule with `titleChanges` (such as `^(Microsoft Teams|Meeting compact view.*)$`) would also catch any Teams window renamed to exactly `Microsoft Teams` after it opened — for example, the main Teams window while it loads — and float and shrink it into the corner. Keeping `Microsoft Teams` on `teams-meeting-open` with `initial: true` restricts that match to map time.
+
+**Trade-off**: any Teams window that maps titled exactly `Microsoft Teams` also opens small in that corner. The main Teams window maps with a different title (such as a network-wait message), so it is not affected.
 
 ## Resolvers
 
@@ -522,6 +533,7 @@ File limits: valid RFC 8259 JSON without a UTF-8 BOM, at most 1 MiB (1,048,576 b
 | `pin` | boolean | `false` | `pin = true` when `true` |
 | `opacity` | `null` or number `0.05`–`1.0` | `null` | `opacity = "<n>"` |
 | `noInitialFocus` | boolean | `false` | `no_initial_focus = true` when `true` |
+| `ignoreMaximize` | boolean | `false` | `suppress_event = "maximize"` when `true` |
 
 `null` is accepted only for `size`, `monitor`, and `opacity`; omit any other optional field to take its default. Normalization keeps only the class key of the rule's `match.mode` (`classes` in `"apps"` mode, `class` in `"regex"` mode). Note that while omitting `match.mode` or `match.titleMode` in a hand-written file defaults to `"regex"`, rules created or captured in the panel start with `mode: "apps"` and `titleMode: "exact"`.
 
@@ -530,6 +542,7 @@ Field semantics, write omission, and canonical key order:
 - **`workspace` type `"current"`**: takes no other keys; opens on the active workspace of the focused display and overrides every earlier matching rule's workspace (`workspace = "unset"`). Like `"none"`, validation ignores stray keys (and writers drop known stray keys while keeping unknown keys), and `"current"` is case-sensitive (`invalid-workspace` otherwise). `follow` is still validated as a boolean (`invalid-flag` if invalid) and kept as written, though the editor hides **Focus** and the loader ignores `follow`.
 - **`position` `"at"` `anchor`**: optional string in `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`; missing means `"top-left"` (an explicit `"top-left"` is valid). `x` and `y` (`0`–`16384`, logical `px`) measure distances from the anchored corner's edges: `x` from the left edge (`top-left`, `bottom-left`) or from the right edge to the window's right edge (`top-right`, `bottom-right`); `y` from the top edge (`top-left`, `top-right`) or from the bottom edge to the window's bottom edge (`bottom-left`, `bottom-right`). On `"at"`, a present `anchor` that is `null`, not a string, or not one of the four lowercase strings fails with `invalid-position`; `"none"` and `"center"` ignore stray `anchor` keys during validation and drop them on write. Writers (`Model.js` and the editor) **omit `anchor` when it is `"top-left"`**. Key order for `position`: `type`, `anchor`, `x`, `y` (followed by unknown keys).
 - **`match.titleChanges`**: optional boolean (default `false`). Valid when omitted or `false`, or `true` together with a non-empty `match.title` and `match.initial` not `true`; any non-boolean (including `null`) or `true` without a non-empty title or with `initial: true` fails with `invalid-flag`. Writers **omit `titleChanges` when it is `false`**. Key order for `match`: `mode`, `classes`, `class`, `title`, `titleMode`, `initial`, `titleChanges` (followed by unknown keys).
+- **`ignoreMaximize`**: optional boolean (default `false`; `null` or any non-boolean fails with `invalid-flag`). Does not conflict with `maximize: true`. Emits `suppress_event = "maximize"`, which Hyprland reads at map and then enforces for the life of the window (blocking every maximize and un-maximize request from the app; a rule that matches only after a title change gives no suppression). As with the other boolean effect flags (`fullscreen`, `maximize`, `pin`, `noInitialFocus`), `false` emits nothing; Hyprland accumulates `suppress_event` across matching rules and nothing can clear it once set, not even a hand-written Hyprland rule. Writers (`Model.js` and the editor) **omit `ignoreMaximize` when it is `false`**, so files that do not use it stay byte-identical. Rule key order ends `…`, `pin`, `opacity`, `noInitialFocus`, `ignoreMaximize` (followed by unknown keys).
 
 Example `rules.json` with an **Apps**-mode rule and a **Regex**-mode rule:
 
@@ -635,7 +648,7 @@ Both `hypr/schema.lua` and `Model.js` enforce the same validation order and defa
 13. `size` (optional, default `null`): `null` or `[w, h]` integers `1`–`16384` → `invalid-size`.
 14. `position` (optional, default `{"type":"none"}`): valid `none`, `center`, or `at` (optional `anchor` in `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`, and `x`, `y` integers `0`–`16384`) → `invalid-position`.
 15. `monitor` (optional, default `null`): `null` or `desc:<description>` string of 6–128 code points without control characters → `invalid-monitor`.
-16. Effect flags, in order — `fullscreen`, `maximize`, `pin`, `noInitialFocus` (each optional, default `false`): boolean → `invalid-flag`.
+16. Effect flags, in order — `fullscreen`, `maximize`, `pin`, `noInitialFocus`, `ignoreMaximize` (each optional, default `false`): boolean → `invalid-flag`.
 17. `opacity` (optional, default `null`): `null` or finite number `0.05`–`1.0` → `invalid-opacity`.
 18. `fullscreen` and `maximize` both `true` → `conflicting-effects`.
 19. Non-blocking warning: `size` non-null or `position.type ~= "none"` while `layout ~= "float"` → `warn-geometry-not-floating`.
@@ -693,7 +706,7 @@ Errors are deduplicated per `(id, index, code)` and capped at 200 entries, so a 
 | `invalid-id` | `id` is missing or does not match `^[a-z0-9][a-z0-9-]{0,47}$` |
 | `duplicate-id` | Another earlier rule already uses this `id` (the first rule keeps it; later ones are skipped) |
 | `invalid-name` | `name` is missing, not 1–80 Unicode code points, invalid UTF-8, or contains a control character |
-| `invalid-flag` | `enabled`, `match.initial`, `match.titleChanges`, `follow`, `fullscreen`, `maximize`, `pin`, or `noInitialFocus` is not a boolean, or `match.titleChanges` is `true` without a non-empty `match.title` or with `match.initial: true` |
+| `invalid-flag` | `enabled`, `match.initial`, `match.titleChanges`, `follow`, `fullscreen`, `maximize`, `pin`, `noInitialFocus`, or `ignoreMaximize` is not a boolean, or `match.titleChanges` is `true` without a non-empty `match.title` or with `match.initial: true` |
 | `invalid-class` | `match` is missing, `match.mode` is not `"apps"` or `"regex"`, `match.classes` is not 1–32 valid strings in `"apps"` mode, or `match.class` fails length, control-character, or refused-construct checks in `"regex"` mode |
 | `invalid-title` | `match.titleMode` is not `"exact"` or `"regex"`, or `match.title` fails length, control-character, or (in `"regex"` mode) refused-construct checks |
 | `pattern-syntax` | Editor-only: a regex-mode `match.class` or regex-mode `match.title` passed schema checks but did not compile in JavaScript `RegExp` (blocks saving only when new or edited) |
