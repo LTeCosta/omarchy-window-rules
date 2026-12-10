@@ -251,7 +251,11 @@ H.test("mapping to o.window emits only applicable effects and silent suffix", fu
 
   local desc = decode_describe()
   H.assert_eq(desc.loaded, true)
-  H.assert_eq(desc.loaderVersion, "1.0.1")
+  local manifest_file = assert(io.open("manifest.json", "rb"))
+  local manifest = json.decode(manifest_file:read("a"))
+  manifest_file:close()
+  H.assert_true(type(manifest.version) == "string" and manifest.version ~= "")
+  H.assert_eq(desc.loaderVersion, manifest.version, "loaderVersion comes from manifest.json")
   H.assert_eq(desc.schema, 1)
   H.assert_eq(desc.revision, 5)
   H.assert_eq(desc.rules, 3)
@@ -2223,6 +2227,311 @@ H.test("WP-15.3: o.window failure on one rule records register-failed and keeps 
   H.assert_eq(#env.calls.dispatches, 1)
   H.assert_eq(env.calls.dispatches[1].kind, "window.move")
   H.assert_eq(env.calls.dispatches[1].arg.workspace, "13")
+end)
+
+H.test("current target emits workspace = unset in its own and tag effects and is not dynamic", function()
+  local env = make_env()
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      { id = "teams", name = "Teams", match = { class = "^teams$" }, workspace = { type = "id", id = 1 } },
+      {
+        id = "meeting",
+        name = "Meeting",
+        match = { class = "^teams$", title = "^Meeting$" },
+        workspace = { type = "current" },
+        follow = false,
+      },
+    }, json.array_mt),
+  }, function(path)
+    H.assert_true(loader.load(path))
+  end)
+
+  H.assert_eq(#env.calls.window_rules, 2)
+  H.assert_eq(env.calls.window_rules[1].effects.workspace, "1")
+  -- follow is ignored for current: no " silent" suffix.
+  H.assert_eq(env.calls.window_rules[2].effects.workspace, "unset")
+  H.assert_eq(#env.calls.tag_rules, 2)
+  H.assert_eq(env.calls.tag_rules[2].match.tag, "window-rules:meeting")
+  H.assert_eq(env.calls.tag_rules[2].effects.workspace, "unset")
+  H.assert_eq(env.calls.tag_rules[2].effects.name, "window-rules/meeting/tagged")
+
+  local desc = decode_describe()
+  H.assert_eq(desc.rules, 2)
+  H.assert_eq(desc.dynamic, 0, "current is not a dynamic target")
+  H.assert_eq(#desc.errors, 0)
+  H.assert_eq(#env.calls.subscriptions, 0, "current alone needs no window.open handler")
+end)
+
+H.test("current target emits workspace = unset without the dynamic capabilities", function()
+  local env = make_env()
+  _G.o.workspaces.focus = nil
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      { id = "here", name = "Here", match = { class = "^here$" }, workspace = { type = "current" } },
+      {
+        id = "dy",
+        name = "Dynamic",
+        match = { class = "^dy$" },
+        workspace = { type = "monitor-slot", monitor = "desc:Vendor Model Serial", slot = 2 },
+      },
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+
+  H.assert_eq(env.calls.window_rules[1].effects.workspace, "unset")
+  H.assert_eq(env.calls.tag_rules[1].effects.workspace, "unset")
+  H.assert_nil(env.calls.window_rules[2].effects.workspace, "dynamic without capabilities emits no workspace")
+end)
+
+H.test("anchored positions emit Hyprland move expressions; top-left keeps plain numbers", function()
+  local env = make_env()
+  local function rule(id, position)
+    return { id = id, name = id, match = { class = "^" .. id .. "$" }, layout = "float", position = position }
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("tl-missing", { type = "at", x = 40, y = 60 }),
+      rule("tl", { type = "at", anchor = "top-left", x = 40, y = 60 }),
+      rule("tr", { type = "at", anchor = "top-right", x = 40, y = 60 }),
+      rule("bl", { type = "at", anchor = "bottom-left", x = 40, y = 60 }),
+      rule("br", { type = "at", anchor = "bottom-right", x = 30, y = 22 }),
+      rule("br-zero", { type = "at", anchor = "bottom-right", x = 0, y = 0 }),
+      rule("ctr", { type = "center", anchor = "bottom-right" }),
+    }, json.array_mt),
+  }, function(path)
+    H.assert_true(loader.load(path))
+  end)
+
+  local by_name = {}
+  for i = 1, #env.calls.window_rules do
+    local effects = env.calls.window_rules[i].effects
+    by_name[effects.name] = effects
+  end
+  H.assert_deep_eq(by_name["window-rules/tl-missing"].move, { 40, 60 })
+  H.assert_eq(math.type(by_name["window-rules/tl-missing"].move[1]), "integer")
+  H.assert_deep_eq(by_name["window-rules/tl"].move, { 40, 60 })
+  H.assert_deep_eq(by_name["window-rules/tr"].move, { "monitor_w-window_w-40", 60 })
+  H.assert_deep_eq(by_name["window-rules/bl"].move, { 40, "monitor_h-window_h-60" })
+  H.assert_deep_eq(by_name["window-rules/br"].move, { "monitor_w-window_w-30", "monitor_h-window_h-22" })
+  H.assert_deep_eq(by_name["window-rules/br-zero"].move, { "monitor_w-window_w-0", "monitor_h-window_h-0" })
+  H.assert_nil(by_name["window-rules/ctr"].move)
+  H.assert_eq(by_name["window-rules/ctr"].center, true)
+
+  local tagged_br = nil
+  for i = 1, #env.calls.tag_rules do
+    if env.calls.tag_rules[i].match.tag == "window-rules:br" then
+      tagged_br = env.calls.tag_rules[i].effects
+    end
+  end
+  H.assert_true(tagged_br ~= nil, "anchored rule must re-apply its move by tag")
+  H.assert_deep_eq(tagged_br.move, { "monitor_w-window_w-30", "monitor_h-window_h-22" })
+end)
+
+H.test("a current target placed after dynamic rules stops the walk without a move", function()
+  local env = make_env({ monitors = {}, workspaces = {} })
+  local resolved = 0
+  H.assert_true(loader.register_resolver("count-away", {
+    resolve = function()
+      resolved = resolved + 1
+      return { workspace = 7 }
+    end,
+  }))
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      { id = "dyn", name = "Dyn", match = { class = "^w$" }, workspace = { type = "resolver", resolver = "count-away", arg = 1 } },
+      { id = "home", name = "Home", match = { class = "^w$" }, workspace = { type = "id", id = 5 } },
+      { id = "here", name = "Here", match = { class = "^w$" }, workspace = { type = "current" } },
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local cb = env.calls.subscriptions[1].cb
+
+  cb({
+    address = "0x70", class = "w", pid = 30, floating = true, workspace = { id = 3, name = "3" },
+    tags = { "window-rules:dyn*", "window-rules:home*", "window-rules:here*" },
+  })
+  H.assert_eq(#env.calls.dispatches, 0, "an earlier rule must never move a window whose last target is current")
+  H.assert_eq(resolved, 0, "an earlier dynamic rule is not even resolved")
+
+  -- Directly after a dynamic rule, with no static rule between.
+  cb({ address = "0x71", class = "w", pid = 31, workspace = { id = 3, name = "3" }, tags = { "window-rules:dyn*", "window-rules:here*" } })
+  H.assert_eq(#env.calls.dispatches, 0)
+  H.assert_eq(resolved, 0)
+end)
+
+H.test("a current target placed before dynamic rules: a later dynamic rule wins, one that declines leaves the window", function()
+  local env = make_env({ monitors = {}, workspaces = {} })
+  local answer = { workspace = 7 }
+  H.assert_true(loader.register_resolver("maybe", {
+    resolve = function()
+      return answer
+    end,
+  }))
+  H.assert_true(loader.register_resolver("boom", {
+    resolve = function()
+      error("resolver exploded")
+    end,
+  }))
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      { id = "home", name = "Home", match = { class = "^w$" }, workspace = { type = "id", id = 5 } },
+      { id = "here", name = "Here", match = { class = "^w$" }, workspace = { type = "current" } },
+      { id = "dyn", name = "Dyn", match = { class = "^w$" }, workspace = { type = "resolver", resolver = "maybe", arg = 1 } },
+      { id = "bad", name = "Bad", match = { class = "^b$" }, workspace = { type = "resolver", resolver = "boom", arg = 1 } },
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local cb = env.calls.subscriptions[1].cb
+  local tags = { "window-rules:home*", "window-rules:here*", "window-rules:dyn*" }
+
+  -- The later dynamic rule resolves: it wins over current.
+  cb({ address = "0x80", class = "w", pid = 40, workspace = { id = 3, name = "3" }, tags = tags })
+  local last = env.calls.dispatches[#env.calls.dispatches]
+  H.assert_eq(last.kind, "window.move")
+  H.assert_eq(last.arg.workspace, "7")
+
+  -- The later dynamic rule declines: current is reached after it and the
+  -- window stays where both unset effects left it, not on static workspace 5.
+  answer = nil
+  local before = #env.calls.dispatches
+  cb({ address = "0x81", class = "w", pid = 41, workspace = { id = 3, name = "3" }, tags = tags })
+  H.assert_eq(#env.calls.dispatches, before)
+
+  -- A later dynamic rule that fails also stops at current.
+  cb({
+    address = "0x82", class = "w", pid = 42, workspace = { id = 3, name = "3" },
+    tags = { "window-rules:home*", "window-rules:here*", "window-rules:bad*" },
+  })
+  H.assert_eq(#env.calls.dispatches, before)
+  local desc = decode_describe()
+  H.assert_eq(desc.dynamic, 2)
+  H.assert_eq(#desc.errors, 1)
+  H.assert_eq(desc.errors[1].code, "resolver-failed")
+end)
+
+H.test("anchored positions are reapplied from the destination monitor's logical size", function()
+  -- 3440x1440 at scale 1.25 is 2752x1152 logical; a rotated 1600x2560 panel
+  -- at scale 1 is 2560x1600 logical.
+  local wide = { name = "DP-2", x = 1600, y = 0, width = 3440, height = 1440, scale = 1.25, transform = 0 }
+  local tall = { name = "HDMI-A-1", x = 0, y = 1440, width = 1600, height = 2560, scale = 1, transform = 1 }
+  local bare = { name = "DP-9", x = 100, y = 200 }
+  local windows = {
+    ["0x90"] = { address = "0x90", size = { x = 402, y = 244 } },
+    ["0x91"] = { address = "0x91", size = { x = 800, y = 600 } },
+    ["0x92"] = { address = "0x92", size = { x = 800, y = 600 } },
+  }
+  local env = make_env({
+    monitors = { ["DP-2"] = wide, ["HDMI-A-1"] = tall, ["DP-9"] = bare },
+    workspaces = {},
+    windows_by_addr = windows,
+  })
+  local target = { workspace = 11, monitor = "DP-2" }
+  H.assert_true(loader.register_resolver("to", {
+    resolve = function()
+      return target
+    end,
+  }))
+  local function rule(id, anchor, x, y)
+    return {
+      id = id, name = id, match = { class = "^" .. id .. "$" }, layout = "float",
+      workspace = { type = "resolver", resolver = "to", arg = 1 },
+      position = { type = "at", anchor = anchor, x = x, y = y },
+    }
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("br", "bottom-right", 30, 22),
+      rule("tr", "top-right", 40, 60),
+      rule("bl", "bottom-left", 40, 60),
+      rule("tl", "top-left", 40, 60),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local cb = env.calls.subscriptions[1].cb
+  local function open(address, id, size)
+    local before = #env.calls.dispatches
+    cb({
+      address = address, class = id, pid = tonumber(address), floating = true, size = size,
+      workspace = { id = 1, name = "1" }, tags = { "window-rules:" .. id .. "*" },
+    })
+    local placed = env.calls.dispatches[#env.calls.dispatches]
+    if #env.calls.dispatches == before or placed.arg.x == nil then
+      return nil
+    end
+    return placed.arg
+  end
+
+  -- The meeting window: 30 px from the right edge, 22 px from the bottom.
+  local placed = open("0x90", "br", nil)
+  H.assert_eq(placed.x, 1600 + 2752 - 402 - 30)
+  H.assert_eq(placed.y, 0 + 1152 - 244 - 22)
+  H.assert_eq(placed.relative, false)
+  H.assert_eq(placed.window, "address:0x90")
+
+  placed = open("0x91", "tr", nil)
+  H.assert_eq(placed.x, 1600 + 2752 - 800 - 40)
+  H.assert_eq(placed.y, 60)
+
+  -- An odd transform swaps the physical width and height.
+  target = { workspace = 12, monitor = "HDMI-A-1" }
+  placed = open("0x92", "bl", nil)
+  H.assert_eq(placed.x, 40)
+  H.assert_eq(placed.y, 1440 + 1600 - 600 - 60)
+
+  -- The window's size falls back to the one the event carried.
+  placed = open("0x93", "br", { x = 300, y = 200 })
+  H.assert_eq(placed.x, 2560 - 300 - 30)
+  H.assert_eq(placed.y, 1440 + 1600 - 200 - 22)
+
+  -- Without the monitor's size or the window's, an anchored window keeps its
+  -- place; top-left needs neither.
+  target = { workspace = 13, monitor = "DP-9" }
+  H.assert_nil(open("0x94", "br", { x = 300, y = 200 }))
+  target = { workspace = 11, monitor = "DP-2" }
+  H.assert_nil(open("0x95", "br", nil))
+  target = { workspace = 13, monitor = "DP-9" }
+  placed = open("0x96", "tl", nil)
+  H.assert_eq(placed.x, 140)
+  H.assert_eq(placed.y, 260)
+end)
+
+H.test("a static target that a declining dynamic rule unset reapplies an anchored position", function()
+  local mon = { name = "eDP-1", x = 0, y = 0, width = 2560, height = 1600, scale = 1.6, transform = 0 }
+  local env = make_env({
+    monitors = { ["eDP-1"] = mon },
+    workspaces = { [5] = { id = 5, monitor = mon } },
+    windows_by_addr = { ["0xa0"] = { address = "0xa0", size = { x = 402, y = 244 } } },
+  })
+  H.assert_true(loader.register_resolver("none-now", { resolve = function() return nil end }))
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      {
+        id = "home", name = "Home", match = { class = "^m$" }, workspace = { type = "id", id = 5 },
+        layout = "float", position = { type = "at", anchor = "bottom-right", x = 30, y = 22 },
+      },
+      { id = "ext", name = "Ext", match = { class = "^m$" }, workspace = { type = "resolver", resolver = "none-now", arg = 1 } },
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local cb = env.calls.subscriptions[1].cb
+  cb({ address = "0xa0", class = "m", pid = 50, floating = true, workspace = { id = 1, name = "1" }, tags = { "window-rules:home*", "window-rules:ext*" } })
+  H.assert_eq(#env.calls.dispatches, 2)
+  H.assert_eq(env.calls.dispatches[1].arg.workspace, "5")
+  -- 2560x1600 at scale 1.6 is 1600x1000 logical.
+  H.assert_eq(env.calls.dispatches[2].arg.x, 1600 - 402 - 30)
+  H.assert_eq(env.calls.dispatches[2].arg.y, 1000 - 244 - 22)
 end)
 
 H.finish("loader_test")

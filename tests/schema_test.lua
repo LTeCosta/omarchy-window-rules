@@ -333,6 +333,35 @@ H.test("code-point lengths and invalid UTF-8", function()
   H.assert_eq(res.rules[7].status, "invalid-title")
 end)
 
+H.test("current workspace and anchored positions normalize; a missing anchor is top-left", function()
+  local function base(id, extra)
+    local rule = { id = id, name = id, match = { class = "^" .. id .. "$" }, layout = "float" }
+    for k, v in pairs(extra) do
+      rule[k] = v
+    end
+    return rule
+  end
+  local res = schema.validate_document({
+    version = 1,
+    rules = setmetatable({
+      base("cur", { workspace = { type = "current", id = 3 }, follow = false }),
+      base("tl", { position = { type = "at", x = 1, y = 2 } }),
+      base("br", { position = { type = "at", anchor = "bottom-right", x = 30, y = 22 } }),
+      base("ctr", { position = { type = "center", anchor = "nowhere" } }),
+      base("null-anchor", { position = { type = "at", anchor = json.null, x = 1, y = 2 } }),
+    }, json.array_mt),
+  })
+  H.assert_eq(res.file, "ok")
+  H.assert_deep_eq(res.rules[1].rule.workspace, { type = "current" })
+  H.assert_eq(res.rules[1].rule.follow, false)
+  H.assert_deep_eq(res.rules[2].rule.position, { type = "at", anchor = "top-left", x = 1, y = 2 })
+  H.assert_deep_eq(res.rules[3].rule.position, { type = "at", anchor = "bottom-right", x = 30, y = 22 })
+  H.assert_deep_eq(res.rules[4].rule.position, { type = "center" })
+  H.assert_eq(res.rules[5].status, "invalid-position")
+  H.assert_deep_eq(schema.ANCHORS, { "top-left", "top-right", "bottom-left", "bottom-right" })
+  H.assert_eq(schema.DEFAULT_ANCHOR, "top-left")
+end)
+
 H.test("revision upper bound matches JS MAX_SAFE_INTEGER (2^53 - 1)", function()
   H.assert_eq(schema.limits.MAX_REVISION, 9007199254740991)
 

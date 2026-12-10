@@ -39,12 +39,17 @@ M.required_fields = {
     "focus_history_id",
     "monitor",
     "pid",
+    "size",
     "tags",
     "workspace",
   },
   monitor = {
     "active_workspace",
+    "height",
     "name",
+    "scale",
+    "transform",
+    "width",
     "x",
     "y",
   },
@@ -199,6 +204,23 @@ local function check_capabilities(paths)
   return true, nil
 end
 
+-- Hyprland's move expression for one axis of an anchored position: a plain
+-- number from the left or top edge, or the distance from the right or bottom
+-- edge to the window's far edge. monitor_w/monitor_h are the monitor's logical
+-- size and window_w/window_h the window's, and the result is monitor-relative.
+local function move_part(from_far_edge, monitor_var, window_var, offset)
+  if from_far_edge then
+    return monitor_var .. "-" .. window_var .. "-" .. tostring(offset)
+  end
+  return offset
+end
+
+-- Whether an anchor measures x from the right edge and y from the bottom edge.
+local function anchor_sides(anchor)
+  return anchor == "top-right" or anchor == "bottom-right",
+    anchor == "bottom-left" or anchor == "bottom-right"
+end
+
 local function build_effects(rule, allow_dynamic)
   local effects = {
     name = "window-rules/" .. rule.id,
@@ -218,6 +240,10 @@ local function build_effects(rule, allow_dynamic)
       spec = spec .. " silent"
     end
     effects.workspace = spec
+  elseif ws.type == "current" then
+    -- Cancel every earlier rule's workspace effect: the window stays on the
+    -- active workspace of the monitor it opens on.
+    effects.workspace = "unset"
   elseif allow_dynamic and (ws.type == "monitor-slot" or ws.type == "resolver") then
     -- Cancel any earlier static rule's workspace effect before window.open runs.
     effects.workspace = "unset"
@@ -236,7 +262,11 @@ local function build_effects(rule, allow_dynamic)
   if rule.position.type == "center" then
     effects.center = true
   elseif rule.position.type == "at" then
-    effects.move = { rule.position.x, rule.position.y }
+    local right, bottom = anchor_sides(rule.position.anchor)
+    effects.move = {
+      move_part(right, "monitor_w", "window_w", rule.position.x),
+      move_part(bottom, "monitor_h", "window_h", rule.position.y),
+    }
   end
 
   if rule.monitor ~= nil then
@@ -356,6 +386,36 @@ local function capture_focus(moving_address)
   return restore, origin_mon_name
 end
 
+local function positive_number(value)
+  return type(value) == "number" and value == value and value > 0 and value < math.huge
+end
+
+-- A monitor's logical size, as Hyprland derives it: HL.Monitor width and
+-- height are physical mode pixels, swapped for a 90 or 270 degree transform
+-- and divided by the scale. Returns nil when any of them is unknown.
+local function monitor_logical_size(monitor)
+  if monitor == nil then
+    return nil
+  end
+  local w, h, scale = monitor.width, monitor.height, monitor.scale
+  if not positive_number(w) or not positive_number(h) or not positive_number(scale) then
+    return nil
+  end
+  if math.type(monitor.transform) == "integer" and monitor.transform % 2 == 1 then
+    w, h = h, w
+  end
+  return math.floor(w / scale + 0.5), math.floor(h / scale + 0.5)
+end
+
+-- A window's size in logical px (HL.Window size is { x = w, y = h }).
+local function window_size(window)
+  local size = window and window.size
+  if type(size) ~= "table" or type(size.x) ~= "number" or type(size.y) ~= "number" then
+    return nil
+  end
+  return size.x, size.y
+end
+
 local function reapply_position(address, target, position, window)
   if not position or position.type == "none" then
     return
@@ -386,9 +446,29 @@ local function reapply_position(address, target, position, window)
 
     local ox = (dest_mon and dest_mon.x) or 0
     local oy = (dest_mon and dest_mon.y) or 0
+    local x, y = position.x, position.y
+    local right, bottom = anchor_sides(position.anchor)
+    if right or bottom then
+      -- Measured from a far edge: this needs the destination monitor's logical
+      -- size and the window's size; without them the window keeps its place.
+      local mon_w, mon_h = monitor_logical_size(dest_mon)
+      local win_w, win_h = window_size(hl_api.get_window and hl_api.get_window(win_sel))
+      if not win_w then
+        win_w, win_h = window_size(window)
+      end
+      if not mon_w or not win_w then
+        return
+      end
+      if right then
+        x = mon_w - win_w - x
+      end
+      if bottom then
+        y = mon_h - win_h - y
+      end
+    end
     hl_api.dispatch(hl_api.dsp.window.move({
-      x = ox + position.x,
-      y = oy + position.y,
+      x = ox + x,
+      y = oy + y,
       relative = false,
       window = win_sel,
     }))
@@ -616,15 +696,21 @@ local function handle_window_open(window)
 
   -- Target selection: walk tagged rules in index-descending order.
   -- Static target stops (Hyprland already applied it unless a later dynamic
-  -- rule's workspace = "unset" cancelled it); dynamic resolves and falls
-  -- through to earlier candidates when it declines or fails.
+  -- rule's workspace = "unset" cancelled it); a current target stops without
+  -- a move; dynamic resolves and falls through to earlier candidates when it
+  -- declines or fails.
   local winning_rule = nil
   local winning_kind = nil
   local target = nil
   local passed_dynamic = false
   for i = 1, #candidates do
     local candidate = candidates[i]
-    if candidate.kind == "static" then
+    if candidate.kind == "current" then
+      -- Terminal: its workspace = "unset" (and that of any later dynamic rule
+      -- that declined) kept the window on the active workspace, where it
+      -- belongs; an earlier rule must not move it.
+      return
+    elseif candidate.kind == "static" then
       if not passed_dynamic then
         return
       end
@@ -806,6 +892,8 @@ local function load_impl(path)
           local ws_type = rule.workspace.type
           if ws_type == "id" or ws_type == "special" then
             rules_by_id[rule.id] = { index = i, kind = "static", rule = rule }
+          elseif ws_type == "current" then
+            rules_by_id[rule.id] = { index = i, kind = "current", rule = rule }
           elseif ws_type == "monitor-slot" or ws_type == "resolver" then
             if ws_type == "resolver" and not resolvers[rule.workspace.resolver] then
               add_error(rule.id, "resolver-missing", "resolver not registered: " .. rule.workspace.resolver, i)

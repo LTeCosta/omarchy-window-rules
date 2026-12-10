@@ -19,6 +19,15 @@ local MAX_POSITION = 16384
 local MIN_OPACITY = 0.05
 local MAX_OPACITY = 1.0
 
+-- Corners an "at" position may be measured from; a missing anchor is top-left.
+local ANCHORS = {
+  ["top-left"] = true,
+  ["top-right"] = true,
+  ["bottom-left"] = true,
+  ["bottom-right"] = true,
+}
+local DEFAULT_ANCHOR = "top-left"
+
 M.limits = {
   MAX_RULES = MAX_RULES,
   MAX_REVISION = MAX_REVISION,
@@ -35,6 +44,9 @@ M.limits = {
   MAX_POSITION = MAX_POSITION,
   MIN_OPACITY = MIN_OPACITY,
 }
+
+M.ANCHORS = { "top-left", "top-right", "bottom-left", "bottom-right" }
+M.DEFAULT_ANCHOR = DEFAULT_ANCHOR
 
 local function is_null(value)
   if value == nil then
@@ -198,6 +210,8 @@ local function validate_workspace(ws)
   local kind = ws.type
   if kind == "none" then
     return { type = "none" }, nil
+  elseif kind == "current" then
+    return { type = "current" }, nil
   elseif kind == "id" then
     local id = as_integer(ws.id)
     if not id or id < 1 or id > MAX_WORKSPACE_ID then
@@ -256,12 +270,20 @@ local function validate_position(pos)
   elseif kind == "center" then
     return { type = "center" }, nil
   elseif kind == "at" then
+    -- An anchor, when present (null included), must be one of ANCHORS.
+    local anchor = DEFAULT_ANCHOR
+    if pos.anchor ~= nil then
+      if type(pos.anchor) ~= "string" or not ANCHORS[pos.anchor] then
+        return nil, "invalid-position"
+      end
+      anchor = pos.anchor
+    end
     local x = as_integer(pos.x)
     local y = as_integer(pos.y)
     if not x or not y or x < 0 or x > MAX_POSITION or y < 0 or y > MAX_POSITION then
       return nil, "invalid-position"
     end
-    return { type = "at", x = x, y = y }, nil
+    return { type = "at", anchor = anchor, x = x, y = y }, nil
   end
 
   return nil, "invalid-position"
