@@ -43,6 +43,9 @@ Column {
   property var matchStash: ({})
   // The last Add was refused: the rule already lists Model.MAX_CLASSES apps.
   property bool appsFull: false
+  // The last At position (anchor, x, y), so that switching to another
+  // position type and back restores it.
+  property var atStash: null
 
   readonly property var current: rule !== null ? rule : Model.defaultRule("rule", "")
   readonly property var check: Model.checkDraft(rules, index, current, original)
@@ -51,10 +54,17 @@ Column {
   readonly property string classMode: Model.matchMode(current.match)
   readonly property bool appsMode: classMode === "apps"
   readonly property string titleMode: titleWanted ? Model.titleModeOf(current.match) : "off"
+  readonly property bool positionAt: current.position.type === "at"
+  // The corner an At position counts from; a missing anchor is the default.
+  readonly property string anchor: Model.positionAnchor(current.position)
+  readonly property var anchorOptions: Model.ANCHORS.map(function(value) {
+    return { value: value, label: strings.t("option.anchor." + value) }
+  })
   // The apps of open windows and the rule's own, for the app list.
   readonly property var appOptions: appsMode ? Model.classOptions(clients, current.match.classes) : []
   readonly property var targetOptions: [
     { value: "none", label: strings.t("option.target.none") },
+    { value: "current", label: strings.t("option.target.current") },
     { value: "id", label: strings.t("option.target.id") },
     { value: "special", label: strings.t("option.target.special") },
     { value: "monitor-slot", label: strings.t("option.target.monitorSlot") },
@@ -70,7 +80,7 @@ Column {
     || titleField.activeFocus || addAppField.activeFocus || appsSelect.popupOpen || specialRow.editing
     || workspaceIdField.editing || slotField.editing || argField.editing || widthField.editing || heightField.editing
     || xField.editing || yField.editing || opacityField.editing
-    || targetRow.popupOpen || slotMonitorRow.popupOpen || resolverRow.popupOpen || monitorRow.popupOpen
+    || targetRow.popupOpen || slotMonitorRow.popupOpen || resolverRow.popupOpen || anchorRow.popupOpen || monitorRow.popupOpen
 
   readonly property color foreground: host.foreground
   readonly property color urgent: host.urgent
@@ -89,6 +99,7 @@ Column {
       && typeof next.match.title === "string" && next.match.title !== ""
     matchStash = ({})
     appsFull = false
+    atStash = null
     addAppField.text = ""
   }
 
@@ -171,12 +182,31 @@ Column {
     change(function(next) { next.workspace = Model.workspaceFor(type, next.workspace, monitor, resolver) })
   }
 
+  // An At position in schema key order, without the default anchor, so that
+  // rules that do not use anchors are written as before.
+  function atPosition(anchor, x, y) {
+    var position = { type: "at" }
+    if (Model.ANCHORS.indexOf(anchor) >= 0 && anchor !== Model.DEFAULT_ANCHOR) position.anchor = anchor
+    position.x = Number.isInteger(x) ? Math.max(Model.MIN_POSITION, Math.min(Model.MAX_GEOMETRY, x)) : Model.MIN_POSITION
+    position.y = Number.isInteger(y) ? Math.max(Model.MIN_POSITION, Math.min(Model.MAX_GEOMETRY, y)) : Model.MIN_POSITION
+    return position
+  }
+
+  // Another position type keeps an At position's anchor and offsets for a
+  // later switch back to At.
   function setPosition(type) {
+    if (current.position.type === "at") atStash = Model.clone(current.position)
+    var kept = atStash !== null ? atStash : {}
     change(function(next) {
-      var previous = next.position
-      next.position = type === "at"
-        ? { type: "at", x: previous.type === "at" ? previous.x : Model.MIN_POSITION, y: previous.type === "at" ? previous.y : Model.MIN_POSITION }
-        : { type: type }
+      var previous = next.position.type === "at" ? next.position : kept
+      next.position = type === "at" ? editor.atPosition(previous.anchor, previous.x, previous.y) : { type: type }
+    })
+  }
+
+  // A new corner keeps the offsets.
+  function setAnchor(anchor) {
+    change(function(next) {
+      if (next.position.type === "at") next.position = editor.atPosition(anchor, next.position.x, next.position.y)
     })
   }
 
@@ -531,7 +561,8 @@ Column {
 
   ChoiceRow {
     id: focusRow
-    visible: editor.workspaceType !== "none"
+    // Anywhere and the current workspace move the window nowhere to follow.
+    visible: editor.workspaceType !== "none" && editor.workspaceType !== "current"
     title: editor.strings.t("field.focus")
     detail: editor.strings.t(editor.current.follow ? "row.focus.follow" : "row.focus.silent")
     choices: [
@@ -610,27 +641,40 @@ Column {
     onChosen: function(choice) { editor.setPosition(choice) }
   }
 
+  DropdownRow {
+    id: anchorRow
+    visible: editor.positionAt
+    title: editor.strings.t("field.anchor")
+    detail: editor.strings.t("row.anchor.detail")
+    options: editor.anchorOptions
+    current: editor.anchor
+    onChosen: function(choice) { editor.setAnchor(choice) }
+  }
+
+  // Anchors are "<top|bottom>-<left|right>"; each offset counts from its edge.
   EditorStepper {
     id: xField
-    visible: editor.current.position.type === "at"
+    visible: editor.positionAt
     step: 10
     unit: editor.strings.t("unit.px")
     title: editor.strings.t("field.x")
+    detail: editor.strings.t("row.x." + editor.anchor.split("-")[1])
     from: Model.MIN_POSITION
     to: Model.MAX_GEOMETRY
-    value: editor.current.position.type === "at" ? editor.current.position.x : Model.MIN_POSITION
+    value: editor.positionAt ? editor.current.position.x : Model.MIN_POSITION
     onModified: function(value) { editor.change(function(next) { if (next.position.type === "at") next.position.x = value }) }
   }
 
   EditorStepper {
     id: yField
-    visible: editor.current.position.type === "at"
+    visible: editor.positionAt
     step: 10
     unit: editor.strings.t("unit.px")
     title: editor.strings.t("field.y")
+    detail: editor.strings.t("row.y." + editor.anchor.split("-")[0])
     from: Model.MIN_POSITION
     to: Model.MAX_GEOMETRY
-    value: editor.current.position.type === "at" ? editor.current.position.y : Model.MIN_POSITION
+    value: editor.positionAt ? editor.current.position.y : Model.MIN_POSITION
     onModified: function(value) { editor.change(function(next) { if (next.position.type === "at") next.position.y = value }) }
   }
   FieldError { message: editor.fieldError("position") }

@@ -115,6 +115,46 @@ ShellRoot {
       root.next()
     } },
 
+    { name: "current workspace and anchors", run: function() {
+      var editor = root.find(panel, function(item) { return typeof item.setAnchor === "function" }, 0)
+      var visibleRow = function(key) {
+        var label = editor.strings.t(key)
+        return root.find(editor, function(item) { return item.visible === true && item.title === label }, 0) !== null
+      }
+      root.check(editor !== null && panel.editorRule !== null, "the editor is open")
+      var app = Model.clone(panel.editorRule)
+      app.match.classes = ["org.example.Meeting"]
+      panel.editorEdited(app, false)
+      root.check(editor.targetOptions[1].value === "current" && editor.targetOptions[1].label === "Current workspace",
+        "Open on lists Current workspace right after Anywhere")
+      editor.setTarget("id")
+      root.check(visibleRow("field.focus"), "Focus shows for a numbered workspace")
+      editor.setTarget("current")
+      root.check(JSON.stringify(panel.editorRule.workspace) === '{"type":"current"}', "Current workspace is written as its type alone ("
+        + JSON.stringify(panel.editorRule.workspace) + ")")
+      root.check(!visibleRow("field.focus"), "Focus is hidden for it")
+      root.check(editor.check.ok, "the rule is valid (" + editor.check.status + ")")
+
+      editor.setPosition("at")
+      root.check(visibleRow("field.anchor") && editor.anchor === "top-left", "At shows the anchor row, from the top left")
+      root.check(!("anchor" in panel.editorRule.position), "the default anchor is not written")
+      panel.editorEdited(Object.assign(Model.clone(panel.editorRule), { position: { type: "at", x: 30, y: 22 } }), false)
+      editor.setAnchor("bottom-right")
+      root.check(JSON.stringify(panel.editorRule.position) === '{"type":"at","anchor":"bottom-right","x":30,"y":22}',
+        "a new corner keeps X and Y (" + JSON.stringify(panel.editorRule.position) + ")")
+      root.check(editor.check.ok, "the anchored rule is valid (" + editor.check.status + ")")
+      editor.setPosition("center")
+      root.check(JSON.stringify(panel.editorRule.position) === '{"type":"center"}' && !visibleRow("field.anchor"),
+        "Center drops the anchor from the rule and hides its row")
+      editor.setPosition("at")
+      root.check(JSON.stringify(panel.editorRule.position) === '{"type":"at","anchor":"bottom-right","x":30,"y":22}',
+        "switching back to At restores the anchor and offsets (" + JSON.stringify(panel.editorRule.position) + ")")
+      editor.setAnchor("top-left")
+      root.check(JSON.stringify(panel.editorRule.position) === '{"type":"at","x":30,"y":22}',
+        "choosing the top left leaves anchor out (" + JSON.stringify(panel.editorRule.position) + ")")
+      root.next()
+    } },
+
     { name: "a 33rd app", run: function() {
       var many = []
       for (var i = 0; i < Model.MAX_CLASSES; i++) many.push("app" + i)
