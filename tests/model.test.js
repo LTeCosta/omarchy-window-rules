@@ -85,7 +85,7 @@ Object.assign(tests, {
     assert.deepStrictEqual(result.warnings, [])
     assert.deepStrictEqual(result.rule, { id: "a", name: "A", match: { mode: "regex", "class": "^a$", title: "", titleMode: "regex", initial: false, future: 1 }, extra: { deep: [1] },
       enabled: true, workspace: { type: "none" }, follow: true, layout: "default", size: null, position: { type: "none" },
-      monitor: null, fullscreen: false, maximize: false, pin: false, noInitialFocus: false, opacity: null })
+      monitor: null, fullscreen: false, maximize: false, pin: false, noInitialFocus: false, ignoreMaximize: false, opacity: null })
   },
 
   "normalization does not change the input document"() {
@@ -414,7 +414,7 @@ Object.assign(tests, {
       match: { mode: "apps", classes: ["org.example.Editor"], title: "", titleMode: "exact", initial: false },
       workspace: { type: "monitor-slot", monitor: "desc:Example Display B2", slot: 3 },
       follow: true, layout: "default", size: null, position: { type: "none" }, monitor: null,
-      fullscreen: false, maximize: false, pin: false, opacity: null, noInitialFocus: false })
+      fullscreen: false, maximize: false, pin: false, opacity: null, noInitialFocus: false, ignoreMaximize: false })
     // The title is offered as written, for an exact title filter that starts off.
     assert.strictEqual(result.title, "notes.txt - Editor")
     assert.strictEqual(status(result.rule), "ok")
@@ -1052,7 +1052,7 @@ Object.assign(tests, {
     assert.deepStrictEqual(repaired.rule, { id: "kept-name-2", name: "Kept name", enabled: true,
       match: { mode: "regex", "class": "^a$", title: "", titleMode: "regex", initial: false, extra: 1 },
       workspace: { type: "none" }, follow: true, layout: "default", size: null, position: { type: "none" }, monitor: null,
-      fullscreen: true, maximize: false, pin: false, opacity: 0.5, noInitialFocus: false, custom: [1] })
+      fullscreen: true, maximize: false, pin: false, opacity: 0.5, noInitialFocus: false, ignoreMaximize: false, custom: [1] })
     assert.strictEqual(status(repaired.rule), "ok")
     // Missing optional fields are filled, not reported.
     const sparse = plain(Model.repairRule({ id: "a", name: "A", match: { "class": "^a$" } }, []))
@@ -1744,6 +1744,47 @@ Object.assign(tests, {
     assert.strictEqual(parsed.fileState, "ok")
     assert.strictEqual(Model.serializeDocument(parsed.doc, Model.documentRules(parsed), 2), text)
     assert.strictEqual(JSON.parse(text).rules[1].match.titleChanges, true)
+  },
+
+  "ignoreMaximize is written after noInitialFocus and left out when off"() {
+    const write = over => JSON.parse(Model.serializeDocument(null, [base(over)], 1)).rules[0]
+    const on = write({ note: "<b>kept</b>", ignoreMaximize: true })
+    assert.deepStrictEqual(Object.keys(on).slice(-3), ["noInitialFocus", "ignoreMaximize", "note"])
+    assert.strictEqual(on.ignoreMaximize, true)
+    assert.ok(!("ignoreMaximize" in write({ ignoreMaximize: false })))
+    // A rule that does not use it is written byte for byte as before, also
+    // after validation fills the default in.
+    const text = Model.serializeDocument(null, [base()], 3)
+    assert.strictEqual(Model.serializeDocument(null, [base({ ignoreMaximize: false })], 3), text)
+    assert.ok(!text.includes("ignoreMaximize"))
+    const resave = source => {
+      const parsed = Model.parseDocument(source)
+      assert.strictEqual(parsed.fileState, "ok")
+      return { rules: Model.documentRules(parsed), text: Model.serializeDocument(parsed.doc, Model.documentRules(parsed), 3) }
+    }
+    const loaded = resave(text)
+    assert.strictEqual(loaded.rules[0].ignoreMaximize, false)
+    assert.ok(!loaded.text.includes("ignoreMaximize"))
+    assert.strictEqual(resave(loaded.text).text, loaded.text)
+    // One that uses it keeps it through a load and save.
+    const used = resave(Model.serializeDocument(null, [base({ ignoreMaximize: true, maximize: true })], 3)).text
+    assert.strictEqual(JSON.parse(used).rules[0].ignoreMaximize, true)
+    assert.strictEqual(resave(used).text, used)
+  },
+
+  "ignoreMaximize defaults off in new and captured rules and is repaired like a flag"() {
+    assert.strictEqual(Model.newRule("A", []).ignoreMaximize, false)
+    assert.strictEqual(plain(Model.ruleFromWindow(win({ floating: true, fullscreen: 1 }), MONITORS, [])).rule.ignoreMaximize, false)
+    const raw = { id: "a", name: "A", match: { "class": "^a$" } }
+    const kept = plain(Model.repairRule({ ...raw, ignoreMaximize: true, maximize: true }, []))
+    assert.deepStrictEqual(kept.fieldErrors, [])
+    assert.strictEqual(kept.rule.ignoreMaximize, true)
+    const reset = plain(Model.repairRule({ ...raw, ignoreMaximize: "<b>yes</b>" }, []))
+    assert.deepStrictEqual(reset.fieldErrors, [{ field: "flags", code: "invalid-flag" }])
+    assert.strictEqual(reset.rule.ignoreMaximize, false)
+    const draft = plain(Model.checkDraft([], -1, base({ ignoreMaximize: "on" })))
+    assert.strictEqual(draft.ok, false)
+    assert.strictEqual(draft.field, "flags")
   },
 
   "titleChangesAvailable and withTitleChanges follow the title and initial"() {

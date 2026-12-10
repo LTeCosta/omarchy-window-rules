@@ -201,6 +201,7 @@ H.test("mapping to o.window emits only applicable effects and silent suffix", fu
         pin = true,
         opacity = 0.9,
         noInitialFocus = true,
+        ignoreMaximize = true,
       },
       {
         id = "centered",
@@ -239,6 +240,7 @@ H.test("mapping to o.window emits only applicable effects and silent suffix", fu
   H.assert_nil(r1.effects.maximize)
   H.assert_nil(r1.effects.pin)
   H.assert_nil(r1.effects.no_initial_focus)
+  H.assert_nil(r1.effects.suppress_event)
   H.assert_nil(r1.effects.opacity)
 
   local r2 = env.calls.window_rules[2]
@@ -252,6 +254,7 @@ H.test("mapping to o.window emits only applicable effects and silent suffix", fu
   H.assert_eq(r2.effects.pin, true)
   H.assert_eq(r2.effects.opacity, "0.9")
   H.assert_eq(r2.effects.no_initial_focus, true)
+  H.assert_eq(r2.effects.suppress_event, "maximize", "ignoreMaximize does not conflict with maximize")
 
   local r3 = env.calls.window_rules[3]
   H.assert_eq(r3.effects.tile, true)
@@ -3427,6 +3430,65 @@ H.test("titleChanges: the normal state is restored only when needed and never ag
   -- A rule that asks for maximize or fullscreen itself is not undone first.
   H.assert_deep_eq(run("0xn5", "Max", "max", 2, 2), { "window.tag", "window.float", "window.fullscreen" })
   H.assert_deep_eq(run("0xn6", "Full", "tile-full", 1, 1), { "window.tag", "window.float", "window.fullscreen" })
+  H.assert_eq(#decode_describe().errors, 0)
+end)
+
+H.test("ignoreMaximize suppresses the client's maximize requests at map, in the rule and its tag copy", function()
+  local mon = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local world = title_world({ monitors = { ["DP-1"] = mon } })
+  local env = world.env
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      { id = "only", name = "Only", match = { class = "^only$" }, ignoreMaximize = true },
+      {
+        id = "meeting", name = "Meeting",
+        match = { class = "^app$", title = "^Meeting.*", titleChanges = true },
+        workspace = { type = "current" }, layout = "float", ignoreMaximize = true,
+      },
+      { id = "off", name = "Off", match = { class = "^off$" }, layout = "float", ignoreMaximize = false },
+      { id = "dim", name = "Dim", match = { class = "^dim$" }, ignoreMaximize = true, opacity = 0.8 },
+    }, json.array_mt),
+  }, function(path)
+    H.assert_true(loader.load(path))
+  end)
+
+  H.assert_eq(#env.calls.window_rules, 4)
+  local only = env.calls.window_rules[1].effects
+  H.assert_deep_eq(only, { name = "window-rules/only", tag = "+window-rules:only", suppress_event = "maximize" })
+  H.assert_eq(env.calls.window_rules[2].effects.suppress_event, "maximize")
+  H.assert_eq(env.calls.window_rules[2].effects.workspace, "unset")
+  H.assert_nil(env.calls.window_rules[3].effects.suppress_event, "off emits nothing")
+  -- Opacity is dynamic in Hyprland; the suppression next to it is still a
+  -- plain static effect.
+  H.assert_eq(env.calls.window_rules[4].effects.suppress_event, "maximize")
+  H.assert_eq(env.calls.window_rules[4].effects.opacity, "0.8")
+
+  -- The tag-matched copy repeats it, so a tag re-evaluation keeps it.
+  H.assert_eq(#env.calls.tag_rules, 4)
+  H.assert_deep_eq(env.calls.tag_rules[1].match, { tag = "window-rules:only" })
+  H.assert_deep_eq(env.calls.tag_rules[1].effects, { name = "window-rules/only/tagged", suppress_event = "maximize" })
+  H.assert_eq(env.calls.tag_rules[2].effects.suppress_event, "maximize")
+  H.assert_nil(env.calls.tag_rules[3].effects.suppress_event)
+  H.assert_eq(env.calls.tag_rules[4].effects.suppress_event, "maximize")
+
+  local desc = decode_describe()
+  H.assert_eq(desc.dynamic, 0, "ignoreMaximize is not dynamic")
+  H.assert_eq(#desc.errors, 0)
+
+  -- On the title path it adds no dispatch of its own: the window is floated
+  -- as the rule says (and restored first, as it was maximized), nothing else.
+  local win = world.open({
+    address = "0xim", class = "app", title = "start", floating = false, monitor = mon,
+    fullscreen = 1, fullscreen_client = 1,
+    size = { x = 400, y = 300 }, workspace = { id = 2, name = "2" }, tags = {},
+  })
+  world.retitle(win, "Meeting now", { "meeting" })
+  local kinds = {}
+  for _, d in ipairs(world.dispatches_for("0xim")) do
+    kinds[#kinds + 1] = d.kind
+  end
+  H.assert_deep_eq(kinds, { "window.tag", "window.fullscreen_state", "window.float" })
   H.assert_eq(#decode_describe().errors, 0)
 end)
 

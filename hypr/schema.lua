@@ -457,7 +457,7 @@ local function validate_rule(raw, seen_ids)
     monitor = raw.monitor
   end
 
-  local fullscreen, maximize, pin, no_initial_focus
+  local fullscreen, maximize, pin, no_initial_focus, ignore_maximize
   fullscreen, flag_err = validate_flag(raw.fullscreen, false)
   if flag_err then
     return fail_rule(flag_err)
@@ -471,6 +471,10 @@ local function validate_rule(raw, seen_ids)
     return fail_rule(flag_err)
   end
   no_initial_focus, flag_err = validate_flag(raw.noInitialFocus, false)
+  if flag_err then
+    return fail_rule(flag_err)
+  end
+  ignore_maximize, flag_err = validate_flag(raw.ignoreMaximize, false)
   if flag_err then
     return fail_rule(flag_err)
   end
@@ -512,6 +516,7 @@ local function validate_rule(raw, seen_ids)
       pin = pin,
       opacity = opacity,
       noInitialFocus = no_initial_focus,
+      ignoreMaximize = ignore_maximize,
     },
   }
 end

@@ -143,7 +143,16 @@
     {"description": "titleChanges as a number", "rules": [{"match": {"class": "^a$", "title": "t", "titleChanges": 1}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
     {"description": "an invalid title is reported before titleChanges", "rules": [{"match": {"class": "^a$", "title": "(?=x)", "titleChanges": true}}], "expect": {"file": "ok", "rules": ["invalid-title"]}},
     {"description": "titleChanges is reported before the workspace", "rules": [{"match": {"class": "^a$", "titleChanges": true}, "workspace": {"type": "id", "id": 0}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
-    {"description": "the Teams meeting and secondary rules", "rules": [{"id": "teams-secondary", "name": "Teams secondary", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "Microsoft Teams", "titleMode": "exact", "initial": true}, "workspace": {"type": "current"}}, {"id": "teams-meeting", "name": "Teams meeting", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "^Meeting compact view.*", "titleMode": "regex", "initial": false, "titleChanges": true}, "workspace": {"type": "current"}, "follow": true, "layout": "float", "position": {"type": "at", "anchor": "bottom-right", "x": 30, "y": 22}}], "expect": {"file": "ok", "rules": ["ok", "ok"]}}
+    {"description": "the Teams meeting and secondary rules", "rules": [{"id": "teams-secondary", "name": "Teams secondary", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "Microsoft Teams", "titleMode": "exact", "initial": true}, "workspace": {"type": "current"}}, {"id": "teams-meeting", "name": "Teams meeting", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "^Meeting compact view.*", "titleMode": "regex", "initial": false, "titleChanges": true}, "workspace": {"type": "current"}, "follow": true, "layout": "float", "position": {"type": "at", "anchor": "bottom-right", "x": 30, "y": 22}}], "expect": {"file": "ok", "rules": ["ok", "ok"]}},
+    {"description": "ignoreMaximize on", "rules": [{"ignoreMaximize": true}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "ignoreMaximize off", "rules": [{"ignoreMaximize": false}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "ignoreMaximize with maximize", "rules": [{"ignoreMaximize": true, "maximize": true}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "ignoreMaximize with fullscreen", "rules": [{"ignoreMaximize": true, "fullscreen": true}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "ignoreMaximize as a string", "rules": [{"ignoreMaximize": "true"}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "ignoreMaximize as null", "rules": [{"ignoreMaximize": null}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "ignoreMaximize as a number", "rules": [{"ignoreMaximize": 1}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "ignoreMaximize is reported before the opacity", "rules": [{"ignoreMaximize": "yes", "opacity": 2}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "ignoreMaximize is reported before conflicting effects", "rules": [{"ignoreMaximize": 0, "fullscreen": true, "maximize": true}], "expect": {"file": "ok", "rules": ["invalid-flag"]}}
   ],
   "textCases": [
     {"description": "zero-byte file", "text": "", "expect": {"file": "invalid-json", "rules": []}},

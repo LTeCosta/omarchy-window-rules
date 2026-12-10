@@ -739,6 +739,7 @@ Column {
   FlagRow { key: "enabled"; title: editor.strings.t("toggle.enabled"); detail: editor.strings.t("toggle.enabled.hint") }
   FlagRow { key: "fullscreen"; title: editor.strings.t("toggle.fullscreen"); detail: editor.strings.t("toggle.fullscreen.hint") }
   FlagRow { key: "maximize"; title: editor.strings.t("toggle.maximize"); detail: editor.strings.t("toggle.maximize.hint") }
+  FlagRow { key: "ignoreMaximize"; title: editor.strings.t("toggle.ignoreMaximize"); detail: editor.strings.t("toggle.ignoreMaximize.hint") }
   FlagRow { key: "pin"; title: editor.strings.t("toggle.pin"); detail: editor.strings.t("toggle.pin.hint") }
   FlagRow { key: "noInitialFocus"; title: editor.strings.t("toggle.noInitialFocus"); detail: editor.strings.t("toggle.noInitialFocus.hint") }
   FieldError { message: editor.fieldError("flags") }

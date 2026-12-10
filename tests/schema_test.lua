@@ -158,6 +158,7 @@ H.test("normalized defaults for missing optional fields", function()
   H.assert_eq(r.pin, false)
   H.assert_nil(r.opacity)
   H.assert_eq(r.noInitialFocus, false)
+  H.assert_eq(r.ignoreMaximize, false)
 end)
 
 H.test("apps mode normalization fills defaults and copies classes", function()

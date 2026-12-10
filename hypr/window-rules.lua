@@ -309,6 +309,12 @@ local function build_effects(rule, allow_dynamic)
   if rule.noInitialFocus then
     effects.no_initial_focus = true
   end
+  -- Ignore the client's own maximize requests from map on (static: Hyprland
+  -- reads it only when the window maps). Unrelated to `maximize`, which is
+  -- the compositor's state.
+  if rule.ignoreMaximize then
+    effects.suppress_event = "maximize"
+  end
 
   if rule.opacity ~= nil then
     effects.opacity = string.format("%g", rule.opacity)

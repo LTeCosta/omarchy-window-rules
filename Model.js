@@ -77,7 +77,7 @@ var POSITION_TYPES = ["none", "center", "at"]
 // DEFAULT_ANCHOR, and writtenRule leaves DEFAULT_ANCHOR out.
 var ANCHORS = ["top-left", "top-right", "bottom-left", "bottom-right"]
 var DEFAULT_ANCHOR = "top-left"
-var FLAGS = ["fullscreen", "maximize", "pin", "noInitialFocus"]
+var FLAGS = ["fullscreen", "maximize", "pin", "noInitialFocus", "ignoreMaximize"]
 // How a match identifies a window's class (README, "Schema v1"): "apps" lists exact
 // classes, "regex" gives one RE2 pattern. A missing mode is "regex".
 var MATCH_MODES = ["apps", "regex"]
@@ -85,7 +85,7 @@ var TITLE_MODES = ["exact", "regex"]
 
 // Field order of a written rule; keys outside these lists are kept after them.
 var RULE_KEYS = ["id", "name", "enabled", "match", "workspace", "follow", "layout", "size",
-  "position", "monitor", "fullscreen", "maximize", "pin", "opacity", "noInitialFocus"]
+  "position", "monitor", "fullscreen", "maximize", "pin", "opacity", "noInitialFocus", "ignoreMaximize"]
 var MATCH_KEYS = ["mode", "classes", "class", "title", "titleMode", "initial", "titleChanges"]
 var WORKSPACE_KEYS = { none: [], current: [], id: ["id"], special: ["name"], "monitor-slot": ["monitor", "slot"],
   resolver: ["resolver", "arg"] }
@@ -596,6 +596,9 @@ function writtenRule(rule, original) {
     // is written as before.
     if (out.position.anchor === DEFAULT_ANCHOR) delete out.position.anchor
   }
+  // Off is the default and is left out, so files that do not use it are
+  // written as before.
+  if (out.ignoreMaximize === false) delete out.ignoreMaximize
   return out
 }
 
@@ -766,7 +769,7 @@ function defaultMatch() {
 function defaultRule(id, name) {
   return { id: id, name: name, enabled: true, match: defaultMatch(), workspace: { type: "none" },
     follow: true, layout: "default", size: null, position: { type: "none" }, monitor: null,
-    fullscreen: false, maximize: false, pin: false, opacity: null, noInitialFocus: false }
+    fullscreen: false, maximize: false, pin: false, opacity: null, noInitialFocus: false, ignoreMaximize: false }
 }
 
 function newRule(name, existingIds) {

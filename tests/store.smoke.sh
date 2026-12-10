@@ -10,8 +10,9 @@
 # installed Omarchy shell kit with a stand-in KeyboardPanel): a delete after
 # the list was reordered elsewhere, edits during a save, captures by monitor
 # and under views that hide the editor, the editor's current workspace target
-# and anchored positions, a 33rd app, reapplying onto a full file, and a
-# restore refused after a repair. It is skipped when the kit is not installed.
+# and anchored positions, its ignore-maximize toggle, a 33rd app, reapplying
+# onto a full file, and a restore refused after a repair. It is skipped when
+# the kit is not installed.
 #
 # Everything runs in a temporary directory with a fake hyprctl, a fake
 # omarchy-shell and a stat wrapper first on PATH; the live shell, the real

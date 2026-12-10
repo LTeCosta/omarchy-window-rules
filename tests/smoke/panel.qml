@@ -196,6 +196,34 @@ ShellRoot {
       root.next()
     } },
 
+    { name: "ignore maximize", run: function() {
+      var editor = root.find(panel, function(item) { return typeof item.setAnchor === "function" }, 0)
+      var row = function(key) {
+        var label = editor.strings.t(key)
+        return root.find(editor, function(item) { return item.title === label && typeof item.toggled === "function" }, 0)
+      }
+      var ignore = row("toggle.ignoreMaximize"), maximize = row("toggle.maximize")
+      var written = function() { return Model.serializeDocument(null, [panel.editorRule], 1) }
+      root.check(ignore !== null && maximize !== null && ignore.visible, "the Ignore app maximize requests row is shown")
+      var siblings = maximize ? Array.prototype.slice.call(maximize.parent.children) : []
+      root.check(ignore !== null && ignore.parent === maximize.parent && siblings.indexOf(ignore) === siblings.indexOf(maximize) + 1,
+        "it sits right after Maximize")
+      root.check(ignore.detail === editor.strings.t("toggle.ignoreMaximize.hint"), "it has its one-line detail")
+      root.check(panel.editorRule.ignoreMaximize !== true && !ignore.checked && written().indexOf("ignoreMaximize") < 0,
+        "it starts off and is not written")
+      ignore.toggled()
+      root.check(panel.editorRule.ignoreMaximize === true && ignore.checked && editor.check.ok,
+        "turning it on sets the flag and the rule is valid (" + editor.check.status + ")")
+      root.check(JSON.parse(written()).rules[0].ignoreMaximize === true, "it is written when on")
+      maximize.toggled()
+      root.check(panel.editorRule.maximize === true && editor.check.ok, "Maximize together with it is valid (" + editor.check.status + ")")
+      maximize.toggled()
+      ignore.toggled()
+      root.check(panel.editorRule.ignoreMaximize === false && !ignore.checked && written().indexOf("ignoreMaximize") < 0,
+        "turning it off leaves the key out of the file")
+      root.next()
+    } },
+
     { name: "a 33rd app", run: function() {
       var many = []
       for (var i = 0; i < Model.MAX_CLASSES; i++) many.push("app" + i)
