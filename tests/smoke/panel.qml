@@ -155,6 +155,47 @@ ShellRoot {
       root.next()
     } },
 
+    { name: "title changes", run: function() {
+      var editor = root.find(panel, function(item) { return typeof item.setAnchor === "function" }, 0)
+      var row = function(key) {
+        var label = editor.strings.t(key)
+        return root.find(editor, function(item) { return item.title === label && typeof item.toggled === "function" }, 0)
+      }
+      var changes = row("toggle.titleChanges"), initial = row("toggle.initial")
+      var has = function() { return "titleChanges" in panel.editorRule.match }
+      root.check(changes !== null && initial !== null, "the title change and Opened with rows are found")
+      editor.setTitleMode("off")
+      root.check(!changes.visible, "the title change row is hidden while Title is off")
+      editor.setTitleMode("exact")
+      panel.editorEdited(Object.assign(Model.clone(panel.editorRule), {
+        match: Object.assign(Model.clone(panel.editorRule.match), { title: "Meeting compact view", initial: false })
+      }), false)
+      root.check(changes.visible, "it shows once a title is matched and Opened with is off")
+      changes.toggled()
+      root.check(panel.editorRule.match.titleChanges === true && editor.check.ok,
+        "turning it on writes titleChanges and the rule is valid (" + editor.check.status + ")")
+      panel.editorEdited(Object.assign(Model.clone(panel.editorRule), {
+        match: Object.assign(Model.clone(panel.editorRule.match), { title: "" })
+      }), false)
+      root.check(changes.visible && !editor.check.ok && editor.check.field === "titleChanges"
+        && editor.fieldError("titleChanges") === editor.strings.t("error.invalid-title-changes"),
+        "an empty title keeps the row and shows its error under it (" + editor.check.field + ")")
+      panel.editorEdited(Object.assign(Model.clone(panel.editorRule), {
+        match: Object.assign(Model.clone(panel.editorRule.match), { title: "Meeting compact view" })
+      }), false)
+      changes.toggled()
+      root.check(!has(), "turning it off leaves the key out")
+      changes.toggled()
+      initial.toggled()
+      root.check(panel.editorRule.match.initial === true && !has() && !changes.visible && editor.check.ok,
+        "Opened with clears it and hides the row (" + editor.check.status + ")")
+      initial.toggled()
+      changes.toggled()
+      editor.setTitleMode("off")
+      root.check(!has() && !changes.visible && editor.check.ok, "Title off clears it and hides the row (" + editor.check.status + ")")
+      root.next()
+    } },
+
     { name: "a 33rd app", run: function() {
       var many = []
       for (var i = 0; i < Model.MAX_CLASSES; i++) many.push("app" + i)

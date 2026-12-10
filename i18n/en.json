@@ -138,6 +138,8 @@
   "toggle.setOpacity": "Set opacity",
   "toggle.initial": "Opened with",
   "toggle.initial.hint": "Match the class and title the window opened with",
+  "toggle.titleChanges": "Also when the title changes",
+  "toggle.titleChanges.hint": "Once, when the title starts matching after opening",
   "preview.matches": {
     "one": "matches %1 window, approximately",
     "other": "matches %1 windows, approximately"
@@ -173,6 +175,7 @@
   "error.invalid-flag": "An on/off setting has an invalid value",
   "error.invalid-class": "The window class is invalid: a rule matches 1 to 32 apps by class, each of 1 to 256 characters without control characters, or one regular expression of 1 to 256 characters without control characters that does not use a construct Hyprland's RE2 does not support (lookaround, backreferences or (?<name>) groups)",
   "error.invalid-apps": "Choose 1 to 32 apps; each window class has 1 to 256 characters without control characters",
+  "error.invalid-title-changes": "Needs a title to match, with Opened with off",
   "error.invalid-title": "The title must have up to 256 characters without control characters; a regular expression must also not use a construct Hyprland's RE2 does not support (lookaround, backreferences or (?<name>) groups)",
   "error.pattern-syntax": "This pattern does not compile in this editor; Hyprland may still accept it",
   "error.invalid-workspace": "The target workspace is invalid",

@@ -164,7 +164,10 @@ Column {
   function setTitleMode(choice) {
     if (choice === "off") {
       titleWanted = false
-      change(function(next) { next.match.title = "" })
+      change(function(next) {
+        next.match.title = ""
+        next.match = Model.withTitleChanges(next.match, false)
+      })
       return
     }
     var wasOn = titleWanted
@@ -448,8 +451,29 @@ Column {
     title: editor.strings.t("toggle.initial")
     detail: editor.strings.t("toggle.initial.hint")
     checked: editor.current.match.initial === true
-    onToggled: editor.change(function(next) { next.match.initial = next.match.initial !== true })
+    // The title a window opened with and a later title are alternatives.
+    onToggled: editor.change(function(next) {
+      next.match.initial = next.match.initial !== true
+      next.match = Model.withTitleChanges(next.match, next.match.titleChanges === true)
+    })
   }
+
+  // Also apply the rule, once, when a window's title starts matching after
+  // it opened. Written only when on (Model.withTitleChanges). It stays while
+  // the title field is emptied, so its error shows here.
+  SwitchRow {
+    id: titleChangesRow
+    visible: editor.titleMode !== "off" && editor.current.match.initial !== true
+    title: editor.strings.t("toggle.titleChanges")
+    detail: editor.strings.t("toggle.titleChanges.hint")
+    checked: editor.current.match.titleChanges === true
+    onToggled: editor.change(function(next) {
+      var on = next.match.titleChanges !== true
+      if (on) next.match.titleChanges = true
+      else next.match = Model.withTitleChanges(next.match, false)
+    })
+  }
+  FieldError { message: editor.fieldError("titleChanges") }
 
   // ---------- Placement ----------
   SectionHeader {
