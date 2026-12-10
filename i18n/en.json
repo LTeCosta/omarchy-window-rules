@@ -191,7 +191,7 @@
   "error.using-backup": "The rules file could not be used, so Hyprland applied the last valid version from the backup",
   "error.resolver-failed": "The resolver failed to choose a workspace",
   "error.resolver-missing": "The resolver this rule uses is not registered",
-  "error.capability-missing": "This Hyprland or Omarchy version lacks a function the loader needs for display slots and resolvers, so those targets are off; the other rules apply",
+  "error.capability-missing": "This Hyprland or Omarchy version lacks a function the loader needs, so what depends on it (such as display slots, resolvers or applying a rule when a title changes) is off; everything else applies",
   "error.capability-missing.static": "This Hyprland or Omarchy version lacks the window rule function the loader needs, so no rule is registered",
   "error.handler-failed": "The loader failed while placing a window",
   "error.register-failed": "Hyprland refused to register this rule",
