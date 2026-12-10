@@ -147,6 +147,7 @@ local function make_env(opts)
         tag = record_dsp("window.tag"),
         pin = record_dsp("window.pin"),
         fullscreen = record_dsp("window.fullscreen"),
+        fullscreen_state = record_dsp("window.fullscreen_state"),
       },
     },
   }
@@ -2563,18 +2564,41 @@ local function title_world(opts)
   opts = opts or {}
   local windows = {}
   local env
+  local function target_of(action)
+    local sel = action.arg and action.arg.window
+    return type(sel) == "string" and windows[sel:match("^address:(.+)$") or ""] or nil
+  end
+  -- Hyprland refuses to move or resize a maximized or fullscreen window
+  -- (ConfigActions.cpp:681-715).
+  local function refused(win, action)
+    local geometry = action.kind == "window.resize" or (action.kind == "window.move" and action.arg.x ~= nil)
+    return geometry and ((win.fullscreen or 0) ~= 0)
+  end
   env = make_env({
     monitors = opts.monitors or {},
     workspaces = opts.workspaces or {},
     windows_by_addr = windows,
-    dispatch_result = opts.dispatch_result,
+    dispatch_result = function(action)
+      local win = target_of(action)
+      if win and refused(win, action) then
+        return { ok = false, error = "Window is fullscreen", level = "warning", code = "invalid_state" }
+      end
+      if opts.dispatch_result then
+        return opts.dispatch_result(action)
+      end
+      return { ok = true }
+    end,
     on_dispatch = function(action)
-      local sel = action.arg and action.arg.window
-      local win = type(sel) == "string" and windows[sel:match("^address:(.+)$") or ""] or nil
-      if not win then
+      local win = target_of(action)
+      if not win or refused(win, action) then
         return
       end
-      if action.kind == "window.tag" then
+      if action.kind == "window.fullscreen_state" then
+        win.fullscreen = action.arg.internal
+        win.fullscreen_client = action.arg.client
+      elseif action.kind == "window.resize" then
+        win.size = { x = action.arg.x, y = action.arg.y }
+      elseif action.kind == "window.tag" then
         local tag = action.arg.tag:gsub("^%+", "")
         win.tags[#win.tags + 1] = tag
         -- Hyprland re-evaluates the rules after a tag change.
@@ -3312,6 +3336,98 @@ H.test("titleChanges: display-slot and resolver targets move through the title p
     H.assert_eq(by_id.slot.code, "handler-failed")
     H.assert_eq(desc.counters.moved, 0)
   end
+end)
+
+H.test("titleChanges: a window the client maximized is returned to normal, then floated, sized and placed", function()
+  -- The live Teams case: the compact meeting window maps maximized by its
+  -- client (fullscreen 1, fullscreenClient 1) on a 1600x1000 display.
+  local panel = { name = "eDP-1", x = 0, y = 0, width = 2560, height = 1600, scale = 1.6, transform = 0 }
+  local world = title_world({ monitors = { ["eDP-1"] = panel } })
+  local rules = teams_rules()
+  rules[3].size = { 402, 244 }
+  with_temp_rules({ version = 1, rules = rules }, function(path)
+    loader.load(path)
+  end)
+
+  local win = world.open({
+    address = "0x55acf5652630", class = "teams-for-linux", title = "Microsoft Teams", initial_title = "Microsoft Teams",
+    pid = 900, floating = true, fullscreen = 1, fullscreen_client = 1, at = { x = 2, y = 58 },
+    size = { x = 1596, y = 940 }, monitor = panel,
+    workspace = { id = 3, name = "3" }, tags = { "window-rules:teams*", "window-rules:teams-secondary*" },
+  })
+  world.retitle(win, "Meeting compact view | Meeting with someone | Microsoft Teams",
+    { "teams", "teams-secondary", "teams-meeting" })
+
+  local list = world.dispatches_for("0x55acf5652630")
+  local kinds = {}
+  for i = 1, #list do
+    kinds[i] = list[i].kind
+  end
+  H.assert_deep_eq(kinds, {
+    "window.tag", "window.fullscreen_state", "window.float", "window.resize", "window.move",
+  })
+  H.assert_deep_eq({ list[2].arg.internal, list[2].arg.client, list[2].arg.action }, { 0, 0, "set" })
+  H.assert_eq(win.fullscreen, 0)
+  H.assert_eq(win.fullscreen_client, 0)
+  H.assert_eq(win.floating, true)
+  H.assert_deep_eq(win.size, { x = 402, y = 244 })
+  H.assert_deep_eq(win.at, { x = 1600 - 402 - 30, y = 1000 - 244 - 22 })
+  H.assert_deep_eq(win.workspace, { id = 3, name = "3" })
+  H.assert_eq(#decode_describe().errors, 0)
+
+  -- Applied once: a later title change does nothing.
+  world.retitle(win, "Meeting compact view | Meeting with someone (2) | Microsoft Teams",
+    { "teams", "teams-secondary", "teams-meeting" })
+  H.assert_eq(#world.dispatches_for("0x55acf5652630"), 5)
+end)
+
+H.test("titleChanges: the normal state is restored only when needed and never against the rule's own fullscreen", function()
+  local mon = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local world = title_world({ monitors = { ["DP-1"] = mon } })
+  local function rule(id, title, extra)
+    local r = { id = id, name = id, match = { class = "^app$", title = title, titleChanges = true } }
+    for k, v in pairs(extra) do
+      r[k] = v
+    end
+    return r
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("float", "^Float.*", { layout = "float" }),
+      rule("opaque", "^Dim.*", { opacity = 0.8, workspace = { type = "current" } }),
+      rule("max", "^Max.*", { layout = "float", maximize = true }),
+      rule("tile-full", "^Full.*", { layout = "tile", fullscreen = true }),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local function run(address, title, id, fullscreen, client)
+    local win = world.open({
+      address = address, class = "app", title = "start", floating = false, monitor = mon,
+      fullscreen = fullscreen, fullscreen_client = client,
+      size = { x = 400, y = 300 }, workspace = { id = 1, name = "1" }, tags = {},
+    })
+    world.retitle(win, title, { id })
+    local kinds = {}
+    for _, d in ipairs(world.dispatches_for(address)) do
+      kinds[#kinds + 1] = d.kind
+    end
+    return kinds, win
+  end
+
+  -- Not maximized: nothing extra.
+  H.assert_deep_eq(run("0xn1", "Float", "float", 0, 0), { "window.tag", "window.float" })
+  -- Fields missing (an older Hyprland): nothing extra.
+  H.assert_deep_eq(run("0xn2", "Float", "float", nil, nil), { "window.tag", "window.float" })
+  -- Only the client mode set: restored too.
+  H.assert_deep_eq(run("0xn3", "Float", "float", 0, 1), { "window.tag", "window.fullscreen_state", "window.float" })
+  -- A rule that does not place the window leaves the client's choice.
+  H.assert_deep_eq(run("0xn4", "Dim", "opaque", 1, 1), { "window.tag" })
+  -- A rule that asks for maximize or fullscreen itself is not undone first.
+  H.assert_deep_eq(run("0xn5", "Max", "max", 2, 2), { "window.tag", "window.float", "window.fullscreen" })
+  H.assert_deep_eq(run("0xn6", "Full", "tile-full", 1, 1), { "window.tag", "window.float", "window.fullscreen" })
+  H.assert_eq(#decode_describe().errors, 0)
 end)
 
 H.test("load() again removes every subscription, the title handlers included", function()

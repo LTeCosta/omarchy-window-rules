@@ -37,6 +37,7 @@ local TITLE_CAPABILITIES = {
   "hl.dsp.window.tag",
   "hl.dsp.window.pin",
   "hl.dsp.window.fullscreen",
+  "hl.dsp.window.fullscreen_state",
 }
 
 M.required_api = DYNAMIC_CAPABILITIES
@@ -48,6 +49,8 @@ M.required_fields = {
     "class",
     "floating",
     "focus_history_id",
+    "fullscreen",
+    "fullscreen_client",
     "mapped",
     "monitor",
     "pid",
@@ -907,6 +910,26 @@ local function apply_title_rules(window, entries)
     local entry = entries[i]
     step(entry, function(send)
       send(hl_api.dsp.window.tag({ tag = "+" .. APPLIED_TAG .. ":" .. entry.rule.id, window = win_sel }))
+    end)
+  end
+
+  -- A client may maximize or fullscreen its own window (Electron apps restore
+  -- a maximized state), and Hyprland refuses to move or resize such a window.
+  -- When the rules place the window and do not ask for fullscreen or maximize
+  -- themselves, return it to the normal state first, internal and client
+  -- modes both, as a rule's float, size and position would leave it at map.
+  local places = last_entry(entries, function(r)
+    return r.layout ~= "default" or r.size ~= nil or r.position.type ~= "none"
+  end)
+  local wants_full = last_entry(entries, function(r) return r.fullscreen or r.maximize end)
+  if places and not wants_full then
+    step(places, function(send)
+      local current = current_window()
+      local internal_mode = tonumber(current.fullscreen) or 0
+      local client_mode = tonumber(current.fullscreen_client) or 0
+      if internal_mode ~= 0 or client_mode ~= 0 then
+        send(hl_api.dsp.window.fullscreen_state({ internal = 0, client = 0, action = "set", window = win_sel }))
+      end
     end)
   end
 
