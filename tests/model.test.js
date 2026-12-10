@@ -1709,4 +1709,100 @@ Object.assign(tests, {
   }
 })
 
+// ---------- Matching a title a window gets after opening ----------
+
+const titled = (over = {}) => ({ "class": "^a$", title: "^Meeting compact view.*", ...over })
+
+Object.assign(tests, {
+  "titleChanges needs a non-empty title on the current title"() {
+    assert.strictEqual(status({ match: titled({ titleChanges: true }) }), "ok")
+    assert.strictEqual(status({ match: titled({ titleChanges: true, initial: true }) }), "invalid-flag")
+    assert.strictEqual(status({ match: titled({ title: "", titleChanges: true }) }), "invalid-flag")
+    assert.strictEqual(status({ match: { "class": "^a$", titleChanges: true } }), "invalid-flag")
+    for (const value of ["true", 1, 0, null, [], {}]) assert.strictEqual(status({ match: titled({ titleChanges: value }) }), "invalid-flag", JSON.stringify(value))
+    // An invalid initial is reported as itself, and a bad title first.
+    assert.strictEqual(status({ match: titled({ title: "(?=x)", titleChanges: true }) }), "invalid-title")
+    // Validation keeps the flag as written and adds none.
+    assert.strictEqual(validate([base({ match: titled({ titleChanges: true }) })]).rules[0].rule.match.titleChanges, true)
+    assert.ok(!("titleChanges" in validate([base({ match: titled() })]).rules[0].rule.match))
+  },
+
+  "titleChanges is written last in the match and left out when off"() {
+    const write = match => JSON.parse(Model.serializeDocument(null, [base({ match })], 1)).rules[0].match
+    const on = write({ hint: "<i>kept</i>", titleChanges: true, initial: false, titleMode: "regex", title: "^M", "class": "^a$", mode: "regex" })
+    assert.deepStrictEqual(Object.keys(on), ["mode", "class", "title", "titleMode", "initial", "titleChanges", "hint"])
+    assert.strictEqual(on.titleChanges, true)
+    assert.ok(!("titleChanges" in write(titled({ titleChanges: false }))))
+    // A rule that does not use it is written byte for byte as before.
+    assert.strictEqual(Model.serializeDocument(null, [base({ match: titled({ titleChanges: false }) })], 1),
+      Model.serializeDocument(null, [base({ match: titled() })], 1))
+    // A load and save of the Teams rules keeps them as written.
+    const rules = conformance.cases.find(c => c.description === "the Teams meeting and secondary rules").rules
+      .map(over => ({ ...structuredClone(conformance.baseRule), ...over }))
+    const text = Model.serializeDocument(null, rules, 2)
+    const parsed = Model.parseDocument(text)
+    assert.strictEqual(parsed.fileState, "ok")
+    assert.strictEqual(Model.serializeDocument(parsed.doc, Model.documentRules(parsed), 2), text)
+    assert.strictEqual(JSON.parse(text).rules[1].match.titleChanges, true)
+  },
+
+  "titleChangesAvailable and withTitleChanges follow the title and initial"() {
+    assert.strictEqual(Model.titleChangesAvailable(titled()), true)
+    assert.strictEqual(Model.titleChangesAvailable(titled({ title: "<b>x</b>", titleMode: "exact" })), true)
+    for (const match of [titled({ initial: true }), titled({ title: "" }), { "class": "^a$" }, titled({ title: 5 }), null, "x"])
+      assert.strictEqual(Model.titleChangesAvailable(match), false, JSON.stringify(match))
+    const match = titled()
+    assert.deepStrictEqual(plain(Model.withTitleChanges(match, true)), titled({ titleChanges: true }))
+    assert.deepStrictEqual(plain(match), titled())
+    assert.deepStrictEqual(plain(Model.withTitleChanges(titled({ titleChanges: true }), false)), titled())
+    // Turning the title off or matching the opening title drops it.
+    assert.deepStrictEqual(plain(Model.withTitleChanges(titled({ title: "", titleChanges: true }), true)), titled({ title: "" }))
+    assert.deepStrictEqual(plain(Model.withTitleChanges(titled({ initial: true, titleChanges: true }), true)), titled({ initial: true }))
+    assert.deepStrictEqual(plain(Model.withTitleChanges(null, true)), plain(Model.defaultMatch()))
+    for (const over of [{}, { initial: true }, { title: "" }])
+      assert.strictEqual(status({ match: plain(Model.withTitleChanges(titled(over), true)) }), "ok", JSON.stringify(over))
+  },
+
+  "an invalid titleChanges has its own field and text in the editor"() {
+    const check = draft => plain(Model.checkDraft([], -1, base(draft), null))
+    const wrong = check({ match: titled({ initial: true, titleChanges: true }) })
+    assert.deepStrictEqual([wrong.ok, wrong.status, wrong.field], [false, "invalid-flag", "titleChanges"])
+    assert.strictEqual(Model.matchErrorKey("invalid-flag", titled({ initial: true, titleChanges: true })), "error.invalid-title-changes")
+    assert.strictEqual(typeof catalog["error.invalid-title-changes"], "string")
+    // Other invalid flags keep theirs.
+    const enabled = check({ enabled: "yes", match: titled({ initial: true, titleChanges: true }) })
+    assert.deepStrictEqual([enabled.status, enabled.field], ["invalid-flag", "flags"])
+    const initial = check({ match: titled({ initial: "yes", titleChanges: true }) })
+    assert.deepStrictEqual([initial.status, initial.field], ["invalid-flag", "flags"])
+    assert.strictEqual(Model.matchErrorKey("invalid-flag", titled({ initial: "yes", titleChanges: true })), "error.invalid-flag")
+    assert.strictEqual(Model.matchErrorKey("invalid-flag", titled({ titleChanges: true })), "error.invalid-flag")
+    assert.deepStrictEqual(check({ match: titled({ titleChanges: true }) }).ok, true)
+  },
+
+  "repairRule keeps a valid titleChanges and drops one the match does not allow"() {
+    const repair = match => plain(Model.repairRule({ id: "a", name: "A", match }, []))
+    const kept = repair(titled({ titleChanges: true }))
+    assert.deepStrictEqual(kept.fieldErrors, [])
+    assert.strictEqual(kept.rule.match.titleChanges, true)
+    const lostTitle = repair(titled({ title: "(?=<b>x</b>)", titleChanges: true }))
+    assert.deepStrictEqual(lostTitle.fieldErrors, [{ field: "title", code: "invalid-title" }, { field: "titleChanges", code: "invalid-flag" }])
+    assert.ok(!("titleChanges" in lostTitle.rule.match))
+    const withInitial = repair(titled({ initial: true, titleChanges: true }))
+    assert.deepStrictEqual(withInitial.fieldErrors, [{ field: "titleChanges", code: "invalid-flag" }])
+    assert.deepStrictEqual([withInitial.rule.match.initial, "titleChanges" in withInitial.rule.match], [true, false])
+    const odd = repair(titled({ titleChanges: "yes" }))
+    assert.deepStrictEqual(odd.fieldErrors, [{ field: "titleChanges", code: "invalid-flag" }])
+    for (const result of [kept, lostTitle, withInitial, odd]) assert.strictEqual(status(result.rule), "ok")
+  },
+
+  "a titleChanges rule is listed like any other and is not dynamic"() {
+    const rows = plain(Model.listRows([valid("a", { match: titled({ titleChanges: true }), workspace: { type: "current" } })], [], []))
+    assert.deepStrictEqual([rows[0].valid, rows[0].target, rows[0].matchLabel], [true, "current", "^a$"])
+    assert.strictEqual(Model.summaryCounts(rows, null, "").dynamic, 0)
+    // The preview tests the title the windows have now.
+    const clients = [{ "class": "a", title: "Meeting compact view | x", initialTitle: "Microsoft Teams" }, { "class": "a", title: "Microsoft Teams" }]
+    assert.strictEqual(Model.previewCount(base({ match: titled({ titleChanges: true }) }), clients), 1)
+  }
+})
+
 for (const [name, body] of Object.entries(tests)) test(name, body)

@@ -129,7 +129,21 @@
     {"description": "anchor as an array", "rules": [{"layout": "float", "position": {"type": "at", "anchor": ["bottom", "right"], "x": 0, "y": 0}}], "expect": {"file": "ok", "rules": ["invalid-position"]}},
     {"description": "center ignores a stray anchor", "rules": [{"layout": "float", "position": {"type": "center", "anchor": 5}}], "expect": {"file": "ok", "rules": ["ok"]}},
     {"description": "anchored position without float warns", "rules": [{"position": {"type": "at", "anchor": "bottom-right", "x": 30, "y": 22}}], "expect": {"file": "ok", "rules": ["ok"], "warnings": [["warn-geometry-not-floating"]]}},
-    {"description": "the meeting window rule", "rules": [{"id": "teams-meeting", "name": "Teams meeting", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "Microsoft Teams", "titleMode": "exact", "initial": true}, "workspace": {"type": "current"}, "follow": true, "layout": "float", "position": {"type": "at", "anchor": "bottom-right", "x": 30, "y": 22}}], "expect": {"file": "ok", "rules": ["ok"]}}
+    {"description": "the meeting window rule", "rules": [{"id": "teams-meeting", "name": "Teams meeting", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "Microsoft Teams", "titleMode": "exact", "initial": true}, "workspace": {"type": "current"}, "follow": true, "layout": "float", "position": {"type": "at", "anchor": "bottom-right", "x": 30, "y": 22}}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "titleChanges with a regex title", "rules": [{"match": {"class": "^a$", "title": "^Meeting compact view.*", "titleChanges": true}}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "titleChanges with an exact title in apps mode", "rules": [{"match": {"mode": "apps", "classes": ["a"], "title": "<b>T</b>", "titleMode": "exact", "titleChanges": true}}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "titleChanges with an explicit initial false", "rules": [{"match": {"class": "^a$", "title": "t", "initial": false, "titleChanges": true}}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "titleChanges false without a title", "rules": [{"match": {"class": "^a$", "titleChanges": false}}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "titleChanges false with initial", "rules": [{"match": {"class": "^a$", "title": "t", "initial": true, "titleChanges": false}}], "expect": {"file": "ok", "rules": ["ok"]}},
+    {"description": "titleChanges without a title", "rules": [{"match": {"class": "^a$", "titleChanges": true}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "titleChanges with an empty title", "rules": [{"match": {"class": "^a$", "title": "", "titleMode": "exact", "titleChanges": true}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "titleChanges with initial", "rules": [{"match": {"class": "^a$", "title": "t", "initial": true, "titleChanges": true}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "titleChanges as a string", "rules": [{"match": {"class": "^a$", "title": "t", "titleChanges": "true"}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "titleChanges as null", "rules": [{"match": {"class": "^a$", "title": "t", "titleChanges": null}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "titleChanges as a number", "rules": [{"match": {"class": "^a$", "title": "t", "titleChanges": 1}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "an invalid title is reported before titleChanges", "rules": [{"match": {"class": "^a$", "title": "(?=x)", "titleChanges": true}}], "expect": {"file": "ok", "rules": ["invalid-title"]}},
+    {"description": "titleChanges is reported before the workspace", "rules": [{"match": {"class": "^a$", "titleChanges": true}, "workspace": {"type": "id", "id": 0}}], "expect": {"file": "ok", "rules": ["invalid-flag"]}},
+    {"description": "the Teams meeting and secondary rules", "rules": [{"id": "teams-secondary", "name": "Teams secondary", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "Microsoft Teams", "titleMode": "exact", "initial": true}, "workspace": {"type": "current"}}, {"id": "teams-meeting", "name": "Teams meeting", "match": {"mode": "apps", "classes": ["teams-for-linux"], "title": "^Meeting compact view.*", "titleMode": "regex", "initial": false, "titleChanges": true}, "workspace": {"type": "current"}, "follow": true, "layout": "float", "position": {"type": "at", "anchor": "bottom-right", "x": 30, "y": 22}}], "expect": {"file": "ok", "rules": ["ok", "ok"]}}
   ],
   "textCases": [
     {"description": "zero-byte file", "text": "", "expect": {"file": "invalid-json", "rules": []}},
@@ -153,6 +167,7 @@
     {"description": "regex title passes through", "match": {"class": "^a$", "title": ".*Steam.*", "titleMode": "regex"}, "expect": {"class": "^a$", "title": ".*Steam.*"}},
     {"description": "missing title mode is regex", "match": {"class": "^a$", "title": "x.y"}, "expect": {"class": "^a$", "title": "x.y"}},
     {"description": "empty title adds no title key", "match": {"class": "^a$", "title": "", "titleMode": "exact"}, "expect": {"class": "^a$"}},
-    {"description": "initial uses initial_class and initial_title", "match": {"mode": "apps", "classes": ["a"], "title": "T", "titleMode": "exact", "initial": true}, "expect": {"initial_class": "^(a)$", "initial_title": "^T$"}}
+    {"description": "initial uses initial_class and initial_title", "match": {"mode": "apps", "classes": ["a"], "title": "T", "titleMode": "exact", "initial": true}, "expect": {"initial_class": "^(a)$", "initial_title": "^T$"}},
+    {"description": "titleChanges adds no match property", "match": {"class": "^a$", "title": "^Meeting compact view.*", "titleChanges": true}, "expect": {"class": "^a$", "title": "^Meeting compact view.*"}}
   ]
 }

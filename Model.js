@@ -86,7 +86,7 @@ var TITLE_MODES = ["exact", "regex"]
 // Field order of a written rule; keys outside these lists are kept after them.
 var RULE_KEYS = ["id", "name", "enabled", "match", "workspace", "follow", "layout", "size",
   "position", "monitor", "fullscreen", "maximize", "pin", "opacity", "noInitialFocus"]
-var MATCH_KEYS = ["mode", "classes", "class", "title", "titleMode", "initial"]
+var MATCH_KEYS = ["mode", "classes", "class", "title", "titleMode", "initial", "titleChanges"]
 var WORKSPACE_KEYS = { none: [], current: [], id: ["id"], special: ["name"], "monitor-slot": ["monitor", "slot"],
   resolver: ["resolver", "arg"] }
 var WORKSPACE_ALL_KEYS = ["type", "id", "name", "monitor", "slot", "resolver", "arg"]
@@ -467,12 +467,22 @@ function normalizeMatch(m) {
   if (m.initial === undefined) m.initial = false
 }
 
+// `titleChanges` (also apply the rule when a window's title starts to match
+// after it opened): missing or false, or true together with a non-empty
+// title condition on the current title (`initial` not true). The title side
+// is checked before this.
+function titleChangesOk(m) {
+  if (m.titleChanges === undefined || m.titleChanges === false) return true
+  return m.titleChanges === true && typeof m.title === "string" && m.title !== "" && m.initial !== true
+}
+
 // The match check of README "Validation order", in its order: "" when it passes (and the
 // match is then normalized), otherwise the rule's error code.
 function matchError(rule) {
   if (!isObject(rule.match) || !classPartOk(rule.match)) return "invalid-class"
   if (!titlePartOk(rule.match)) return "invalid-title"
   if (rule.match.initial !== undefined && !isBool(rule.match.initial)) return "invalid-flag"
+  if (!titleChangesOk(rule.match)) return "invalid-flag"
   normalizeMatch(rule.match)
   return ""
 }
@@ -572,7 +582,12 @@ function writtenRule(rule, original) {
   var source = withMissing(clone(rule), unknownOnly(original, RULE_KEYS))
   if (isObject(original) && isObject(original.match)) withMissing(source.match, unknownOnly(original.match, MATCH_KEYS))
   var out = ordered(source, RULE_KEYS, RULE_KEYS)
-  if (isObject(out.match)) out.match = ordered(out.match, MATCH_KEYS, MATCH_KEYS)
+  if (isObject(out.match)) {
+    out.match = ordered(out.match, MATCH_KEYS, MATCH_KEYS)
+    // Off is the default and is left out, so files that do not use it are
+    // written as before.
+    if (out.match.titleChanges === false) delete out.match.titleChanges
+  }
   if (isObject(out.workspace))
     out.workspace = ordered(out.workspace, ["type"].concat(WORKSPACE_KEYS[out.workspace.type] || WORKSPACE_ALL_KEYS.slice(1)), WORKSPACE_ALL_KEYS)
   if (isObject(out.position)) {
@@ -1161,10 +1176,18 @@ function errorKey(code, detail) {
 }
 
 // errorKey for a code shown on the editor's match fields: an invalid-class
-// of an apps-mode match has its own text, about the app list.
+// of an apps-mode match has its own text, about the app list, and an
+// invalid-flag that comes from titleChanges its own, about the title.
 function matchErrorKey(code, match) {
   if (code === "invalid-class" && matchMode(match) === "apps") return "error.invalid-apps"
+  if (code === "invalid-flag" && titleChangesError(match)) return "error.invalid-title-changes"
   return errorKey(code)
+}
+
+// Whether the match's invalid-flag comes from titleChanges: `initial` is
+// fine and titleChanges is not.
+function titleChangesError(match) {
+  return isObject(match) && (match.initial === undefined || isBool(match.initial)) && !titleChangesOk(match)
 }
 
 function warningKey(code) {
@@ -1634,11 +1657,16 @@ function checkDraft(rules, index, draft, original) {
   var warnings = status === "ok" ? entry.warnings.slice() : []
   for (var w = 0, notes = [classInfo.warning, titleInfo.warning]; w < notes.length; w++)
     if (notes[w] !== "" && warnings.indexOf(notes[w]) < 0) warnings.push(notes[w])
+  var field = status === "ok" ? "" : (has(ERROR_FIELDS, status) ? ERROR_FIELDS[status] : "rule")
+  // An invalid-flag the match's titleChanges caused (`enabled` is checked
+  // before the match) belongs to its toggle.
+  if (status === "invalid-flag" && (rule.enabled === undefined || isBool(rule.enabled)) && titleChangesError(match))
+    field = "titleChanges"
   return {
     ok: status === "ok" && !patternBlocks(classInfo.error, className, original, "class")
       && !patternBlocks(titleInfo.error, title, original, "title"),
     status: status,
-    field: status === "ok" ? "" : (has(ERROR_FIELDS, status) ? ERROR_FIELDS[status] : "rule"),
+    field: field,
     classError: classInfo.error,
     titleError: titleInfo.error,
     warnings: warnings
@@ -1648,7 +1676,8 @@ function checkDraft(rules, index, draft, original) {
 // The match of repairRule: a valid mode is kept with an invalid class side
 // emptied (an app list keeps its usable classes), an unknown mode starts
 // over as an empty app list; an invalid title side becomes no title and an
-// invalid `initial` false. `reset(code)` records each change.
+// invalid `initial` false, and a titleChanges the repaired match does not
+// allow is dropped. `reset(code, field)` records each change.
 function repairedMatch(match, reset) {
   var mode = matchMode(match)
   var out = defaultMatch()
@@ -1669,6 +1698,10 @@ function repairedMatch(match, reset) {
     if (isBool(match.initial)) out.initial = match.initial
     else reset("invalid-flag")
   }
+  if (match.titleChanges !== undefined) {
+    if (titleChangesOk({ titleChanges: match.titleChanges, title: out.title, initial: out.initial })) out.titleChanges = match.titleChanges
+    else reset("invalid-flag", "titleChanges")
+  }
   return out
 }
 
@@ -1682,8 +1715,8 @@ function repairRule(raw, existingIds) {
   var taken = codeSet(idList(existingIds))
   var source = isObject(raw) ? clone(draftRule(raw)) : {}
   var fieldErrors = []
-  var reset = function(code) {
-    var item = { field: has(ERROR_FIELDS, code) ? ERROR_FIELDS[code] : "rule", code: code }
+  var reset = function(code, field) {
+    var item = { field: field !== undefined ? field : has(ERROR_FIELDS, code) ? ERROR_FIELDS[code] : "rule", code: code }
     for (var i = 0; i < fieldErrors.length; i++)
       if (fieldErrors[i].field === item.field && fieldErrors[i].code === code) return
     fieldErrors.push(item)
@@ -1725,6 +1758,23 @@ function repairRule(raw, existingIds) {
   }
   withMissing(rule.match, unknownOnly(match, MATCH_KEYS))
   return { rule: withMissing(rule, unknownOnly(source, RULE_KEYS)), fieldErrors: fieldErrors }
+}
+
+// Whether the editor offers "also when the title changes" for `match`: it
+// has a non-empty title condition and does not match the opening title.
+function titleChangesAvailable(match) {
+  return isObject(match) && typeof match.title === "string" && match.title !== "" && match.initial !== true
+}
+
+// A copy of `match` with titleChanges on when `enabled` is true and the
+// match allows it (titleChangesAvailable), and otherwise without the key.
+// Called again with the match's own value after a title or `initial` edit,
+// it drops a titleChanges the match no longer allows.
+function withTitleChanges(match, enabled) {
+  var m = clone(isObject(match) ? match : defaultMatch())
+  if (enabled === true && titleChangesAvailable(m)) m.titleChanges = true
+  else delete m.titleChanges
+  return m
 }
 
 // The workspace object for a newly chosen target type, keeping what still
