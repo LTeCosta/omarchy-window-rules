@@ -3,9 +3,9 @@
 An [Omarchy](https://omarchy.org) bar widget and Hyprland Lua loader for deciding where and how windows open. Match one or more apps by exact window class (or write an RE2 regular expression for advanced cases), capture an open window's placement and state as a rule, list, edit and order your rules from the bar, and let Hyprland apply them directly on every reload — even when the shell is not running.
 
 - Capture the focused window (from the panel or a key binding) or pick any open window to pre-fill a new rule matching its exact window class.
-- Match windows by one or more exact app classes or an RE2 regular expression, optionally filter by exact or regex title, and optionally match the class and title the window opened with (`initial_class` / `initial_title`).
-- Target a workspace number, a special workspace, a display slot on a specific monitor, or a custom Lua resolver.
-- Control layout (**Tile** or **Float**), size, monitor-relative position or centering, display, fullscreen, maximize, pin, initial focus, focus (**Follow** or **Stay**), and opacity.
+- Match windows by one or more exact app classes or an RE2 regular expression, optionally filter by exact or regex title, match the class and title the window opened with (`initial_class` / `initial_title`), or apply a rule once when the title starts matching after opening (`match.titleChanges`).
+- Target the current workspace on the focused display, a workspace number, a special workspace, a display slot on a specific monitor, or a custom Lua resolver.
+- Control layout (**Tile** or **Float**), size, corner-anchored monitor-relative position or centering, display, fullscreen, maximize, pin, initial focus, focus (**Follow** or **Stay**), and opacity.
 - Rules live in plain JSON in the plugin's state directory with an atomic writer lock, full-content conflict checks, and an automatic backup of the last valid file.
 
 ## Install
@@ -55,29 +55,36 @@ If you open the panel before adding the block, it displays the **SETUP** view (*
 
 ## Using the panel
 
-Click the bar icon to open or close the panel. The icon highlights when the loader is not running, the rules file is invalid or from a newer version, or the loader has reported errors.
+Click the bar icon to open or close the panel. Its tooltip reads:
+
+```text
+Window Rules
+Decide where and how windows open · Click: open the panel
+```
+
+The icon highlights when the loader is not running, the rules file is invalid or from a newer version, or the loader has reported errors.
 
 ### Panel layout and fields
 
 - **Hero**: shows the plugin icon, **Window Rules**, and a status line below it — `Reading the rules…` while loading, `Saving…` while writing, or `<N> rule(s) · <state>` once the loader state is known (`<state>` is the first match of `invalid file`, `newer file`, `loader not running`, `<N> error(s)`, or `loader OK`). In the list view, a trailing capture icon button (tooltip `Capture focused window`) sits on the right side of the hero.
 - **Summary tiles** (list view, four tiles across the top):
   - **RULES** (`<enabled>/<total>`): enabled valid rules that apply, out of all rules in the file.
-  - **DYNAMIC**: enabled valid rules targeting a **Display slot** or **Resolver**.
+  - **DYNAMIC**: enabled valid rules targeting a **Display slot** or **Resolver** (**Current workspace** is not dynamic, and **Also when the title changes** does not make a rule dynamic).
   - **MOVED**: windows the loader moved since Hyprland last reloaded (or `—` when the loader is not running).
   - **ERRORS**: total problems — invalid rules, rows with loader errors, global loader errors, and any file error (highlighted when greater than zero).
 - **Status and error blocks** (shown when present): save notices or errors, reload/command failure notes, loader status notes (revision mismatch `loader.revisionMismatch`, loader version mismatch `loader.versionMismatch`, older loader format `loader.schemaOlder`, and newer loader API `loader.apiNewer`), a **LOADER** section (`<N> problem(s)`) for global loader errors, and **HYPRLAND CONFIGURATION ERRORS** for `hyprctl configerrors`.
 - **RULES** section (right-side meta: `last match wins`): lists rules in registration order. Each compact row shows:
-  - A target glyph on the left (distinct icons for special workspace, workspace number, display slot, resolver, anywhere, or alert for invalid rules).
+  - A target glyph on the left (distinct icons for special workspace, workspace number, display slot, resolver, current workspace, anywhere, or alert for invalid rules).
   - The rule's **Name** (or `id` if empty) over its match summary (comma-separated app classes in **Apps** mode, or the class pattern in **Regex** mode, truncated to one line of at most 160 characters).
-  - Right-side **badges** when the cursor is not on the row: an `off` badge (tooltip `Disabled`) when disabled, and a target badge (`anywhere`, `ws <id>`, `<special>`, `slot <n> · <display>`, or `<resolver> <arg>`) whose tooltip shows the full target summary.
+  - Right-side **badges** when the cursor is not on the row: an `off` badge (tooltip `Disabled`) when disabled, and a target badge (`anywhere`, `current`, `ws <id>`, `<special>`, `slot <n> · <display>`, or `<resolver> <arg>`) whose tooltip shows the full target summary.
   - Under the pointer or keyboard cursor, the badges give way to six row actions: **Edit**, **Move up**, **Move down**, **Enable** / **Disable**, **Duplicate**, and **Delete** (with confirmation).
   - Invalid rules display `Not applied: <reason>` below the row; per-rule loader errors appear below that.
 - **Editor view**: opens with **Name** and an inline `id` (**Identifier**, used for Hyprland's rule name `window-rules/<id>` and tag `+window-rules:<id>`) at the top, followed by four sections of label-and-control rows and inline numeric steppers (`−` value `+`):
-  - **MATCH** (right-side meta: `matches <N> window(s), approximately` or `no preview`): **Match by** (**Apps** / **Regex**), **Search open apps** multi-select and **Window class, such as org.example.App** + **Add** row (or **Window class, as a regular expression** in **Regex** mode), **Title** (**Off** / **Exact** / **Regex**) and title field, and **Opened with** (`match.initial`). See **Matching** below.
-  - **PLACEMENT**: **Open on** dropdown (**Anywhere**, **Workspace**, **Special workspace**, **Display slot**, **Resolver**), target-specific fields (**Workspace** `1`–`9999`, **Name** for special workspace, **Display** + **Slot** `1`–`10`, or **Resolver** + argument stepper `1`–`99` labeled by the resolver's `arg_label` or **Argument**), and **Focus** (**Follow** / **Stay**, shown when **Open on** is not **Anywhere**).
-  - **WINDOW**: **Layout** (**Default** / **Tile** / **Float**), **Set size** (**Width**, **Height** in `px`, `1`–`16384`), **Position** (**Default** / **Center** / **At** with monitor-relative **X**, **Y** in `px`, `0`–`16384`), and **Set display** (**Display**, chosen by description). Setting size or position when **Layout** is not **Float** shows a non-blocking warning (`Size and position only apply to floating windows`).
+  - **MATCH** (right-side meta: `matches <N> window(s), approximately` or `no preview`): **Match by** (**Apps** / **Regex**), **Search open apps** multi-select and **Window class, such as org.example.App** + **Add** row (or **Window class, as a regular expression** in **Regex** mode), **Title** (**Off** / **Exact** / **Regex**) and title field, **Opened with** (`match.initial`), and **Also when the title changes** (`match.titleChanges`, shown while **Title** is not **Off** and **Opened with** is off). See **Matching** below.
+  - **PLACEMENT**: **Open on** dropdown (**Anywhere**, **Current workspace**, **Workspace**, **Special workspace**, **Display slot**, **Resolver**), target-specific fields (**Workspace** `1`–`9999`, **Name** for special workspace, **Display** + **Slot** `1`–`10`, or **Resolver** + argument stepper `1`–`99` labeled by the resolver's `arg_label` or **Argument**), and **Focus** (**Follow** / **Stay**, shown when **Open on** is neither **Anywhere** nor **Current workspace**).
+  - **WINDOW**: **Layout** (**Default** / **Tile** / **Float**), **Set size** (**Width**, **Height** in `px`, `1`–`16384`), **Position** (**Default** / **Center** / **At** with **From** corner — **Top left**, **Top right**, **Bottom left**, **Bottom right** — and edge-aware **X**, **Y** in `px`, `0`–`16384`, whose detail lines name the edge each offset counts from: `From the left edge` / `From the right edge` and `From the top edge` / `From the bottom edge`; changing **From** keeps **X** and **Y**, and switching away from **At** and back restores both the corner and offsets), and **Set display** (**Display**, chosen by description). Setting size or position when **Layout** is not **Float** shows a non-blocking warning (`Size and position only apply to floating windows`).
   - **STATE**: **Enabled**, **Fullscreen**, **Maximize** (cannot be enabled together with **Fullscreen**), **Pin to every workspace**, **No initial focus**, and **Set opacity** (**Opacity**, `5`–`100` `%`, stored as `0.05`–`1.0`).
-  - Validation errors appear under the field they belong to, and **Save** stays disabled until the rule is valid (and the plugin's state directory is ready). Saving reloads Hyprland so rules apply to windows opened afterward; **saving does not move or restyle windows that are already open**.
+  - Validation errors appear under the field they belong to, and **Save** stays disabled until the rule is valid (and the plugin's state directory is ready). Saving reloads Hyprland so rules apply to windows opened afterward (and to open windows whose title later matches a rule with **Also when the title changes**); **saving itself does not move or restyle windows that are already open**.
 - **Footer buttons** (pinned below the scrollable body, equal-width buttons per view):
   - **List (no pending changes)**: **Capture** (tooltip `Capture focused window`), **Pick window** (tooltip `Capture another window`), **New rule**.
   - **List (unsaved changes)** (above the buttons: `Unsaved changes to the list`): **Save** (shows `Saving…` while saving), **Discard**.
@@ -125,8 +132,8 @@ Use `{ panel = "io.github.ltecosta.window-rules" }` for opening or toggling the 
 - **Capture** (`c` in the list, the hero capture button, or the `capture` IPC): reads the focused window's class, title, workspace, display, floating geometry, fullscreen/maximize state, and pin flag.
   - **Match by** is set to **Apps** with the window's exact class pre-selected.
   - **Title** starts **Off**, with the window's exact title ready if you switch it to **Exact** (or escaped as `^<escaped title>$` if you switch it to **Regex**).
-  - **Open on** is set to **Special workspace** for a special workspace, **Display slot** (`desc:<description>` and slot `1–10`) for a regular workspace on a known display, or **Workspace** if the display is not reported.
-  - Floating windows set **Layout** to **Float** and capture **Width**, **Height**, and monitor-relative **Position** (**At**, clamped into `0–16384` with warning `capture-position-clamped` if the window was partly off its display). Tiled windows leave **Layout** at **Default** with no size or position.
+  - **Open on** is set to **Special workspace** for a special workspace, **Display slot** (`desc:<description>` and slot `1–10`) for a regular workspace on a known display, or **Workspace** if the display is not reported (choose **Current workspace** in the editor if you want the rule to keep a window on whichever workspace is active).
+  - Floating windows set **Layout** to **Float**, capture **Width** and **Height**, and capture **Position** (**At**) from the corner nearest the window's center on its display (ties go to the top and left). The display's logical size is derived from `hyprctl monitors -j` (`round(width / scale)` and `round(height / scale)`, swapping width and height when `transform` is odd), falling back to the top-left corner when the display or window size is unknown. Offsets are measured from the chosen corner's edges and clamped into `0–16384`, showing the `capture-position-clamped` warning (`The window was partly off its display; its position was moved inside it`) if the window was partly off its display; top-left captures omit `anchor`. Tiled windows leave **Layout** at **Default** with no size or position.
   - **Identifier** is derived as a unique lowercase slug from **Name** and updates as you edit **Name** until you edit **Identifier** directly.
 - **Pick window**: drops down a searchable list of all open windows (`hyprctl clients -j`, shown as `class — title`) below the **RULES** header and pre-fills the editor from the one you pick.
 - **New rule** (`n` in the list): opens a new rule in the editor in **Apps** mode with no name or app chosen yet (**Save** stays disabled until you enter a **Name** and choose or add at least one app, or switch to **Regex** and enter a pattern).
@@ -157,7 +164,7 @@ Your draft survives closing and reopening the panel until you save or discard it
 | Key | Action |
 |---|---|
 | `j` / `k`, Down / Up | Move the cursor between items (body rows/fields and footer buttons) |
-| `h` / `l`, Left / Right | In the editor, cycle dropdowns (**Open on**, **Display**, **Resolver**) and choice rows (**Match by**, **Title**, **Focus**, **Layout**, **Position**) wrapping around the ends; turn switches off (`h` / Left) or on (`l` / Right); or step numbers (**Workspace**/**Slot**/**Argument** by 1; **Width**/**Height**/**X**/**Y** by 10; **Opacity** by 5) |
+| `h` / `l`, Left / Right | In the editor, cycle dropdowns (**Open on**, **Display**, **Resolver**, **From**) and choice rows (**Match by**, **Title**, **Focus**, **Layout**, **Position**) wrapping around the ends; turn switches off (`h` / Left) or on (`l` / Right); or step numbers (**Workspace**/**Slot**/**Argument** by 1; **Width**/**Height**/**X**/**Y** by 10; **Opacity** by 5) |
 | Enter | Activate the focused item (edit a rule row, press a button, focus a text field or select a stepper's number for typing, open a dropdown or app multi-select, toggle a switch, or step a choice row); while typing in a text field or stepper, commits and returns focus to the panel (in the add-app field, also adds the typed class) |
 | Space | On a rule row, enable or disable it; on other controls, activate like Enter |
 | `Ctrl+j` / `Ctrl+k`, `Ctrl+Down` / `Ctrl+Up` | Move the selected rule down or up in the list |
@@ -198,10 +205,22 @@ Switch **Match by** to **Regex** (`match.mode: "regex"`) when you need a pattern
 - **`negative:` prefix**: Hyprland's `negative:` prefix matches windows that do **not** match the remainder of the pattern. The editor validates the remainder after `negative:`, previews the inverted match count, and shows the non-blocking warning `warn-pattern-negative`.
 - **Editor syntax check and approximate preview**: Lua has no regex engine, so `hypr/schema.lua` checks only length, control characters, and refused constructs. The panel editor additionally compiles regex patterns with JavaScript `RegExp` (`Model.checkPattern`) and reports `pattern-syntax` if compilation fails (for example, an unclosed `(` or `[`). `pattern-syntax` disables **Save** when the pattern is new or edited, but does not block saving an unchanged hand-edited pattern when you edit other fields of that rule. The open-window match count tests at most 512 open windows and the first 512 UTF-16 units of each class and title, and is labeled approximate because JS `RegExp` and RE2 differ in details such as Unicode character classes.
 
-### Title matching and Opened with
+### Title matching, Opened with, and title changes
 
-- **Title**: choose **Off** (empty title, matches every title), **Exact** (`titleMode: "exact"`, matches the exact window title literally with regex characters escaped automatically), or **Regex** (`titleMode: "regex"`, full-match RE2 pattern with the same checks as regex class matching). Captured windows start with **Title** **Off** and keep the window's title ready if you turn **Exact** or **Regex** on.
+- **Title**: choose **Off** (empty title, matches every title), **Exact** (`titleMode: "exact"`, matches the exact window title literally with regex characters escaped automatically), or **Regex** (`titleMode: "regex"`, full-match RE2 pattern with the same checks as regex class matching). Hyprland title regexes are **RE2 full matches** (`RE2::FullMatch`) and must match the **whole** title, so matching a prefix requires a trailing `.*` (for example, `^Meeting compact view.*`). Captured windows start with **Title** **Off** and keep the window's title ready if you turn **Exact** or **Regex** on.
 - **Opened with** (`match.initial: true`): matches the class and title the window opened with (`initial_class` and `initial_title` in Hyprland, `initialClass` and `initialTitle` in the editor preview) instead of its live `class` and `title`. Use this for applications that change their class or title after the window is created.
+- **Also when the title changes** (`match.titleChanges: true`, detail `Once, when the title starts matching after opening`): Hyprland applies static window-rule effects (workspace, layout, size, move, center, monitor, fullscreen, maximize, pin) only when a window opens. Enable this toggle for windows that open with a generic title and switch to a recognizable title afterward:
+  - **Editor visibility and validation**: shown in **MATCH** only while **Title** is not **Off** and **Opened with** is off. Switching **Title** to **Off** or turning **Opened with** on clears `titleChanges` automatically, while switching between **Exact** and **Regex** keeps it. Emptying the title text keeps the toggle visible and shows `Needs a title to match, with Opened with off` (`invalid-flag`). In `rules.json`, `titleChanges: true` is valid only with a non-empty `match.title` and `match.initial` not `true`; otherwise validation fails with `invalid-flag`. `titleChanges` does not make a rule dynamic: the **DYNAMIC** summary tile counts a rule by its target alone.
+  - **How the loader applies it**: the rule is registered natively via `o.window` (so it applies natively when the title already matches at map, and Hyprland evaluates its dynamic effects such as `opacity`). When at least one enabled rule has `match.titleChanges: true` and both `required_api` and `title_api` are available, the loader also subscribes to `window.title`, `window.update_rules`, and `window.close`. On `window.title` (which fires before Hyprland re-evaluates rules; unmapped windows are ignored), the loader records which `titleChanges` rule tags (`window-rules:<id>`) the window already carries so rules that matched at map or on an earlier title change are never re-applied. On the following `window.update_rules` (after Hyprland adds `window-rules:<id>*` tags for any newly matching rules), the loader applies every newly matched `titleChanges` rule **once per window**, combining them in registration order so **the last matching rule wins** for each effect, via Hyprland dispatchers in this order:
+    1. **Tag**: `hl.dsp.window.tag` with `+window-rules:<id>` for each newly matched rule (a persistent marker without `*` that survives dynamic-tag resets).
+    2. **Layout**: `hl.dsp.window.float` (`"on"` for **Float**, `"off"` for **Tile**).
+    3. **Size**: `hl.dsp.window.resize` (`relative = false`).
+    4. **Monitor**: `hl.dsp.window.move` with `monitor = "desc:…"` and `follow` — applied before position so anchored positions are measured on the destination display.
+    5. **Position**: `center` or anchored `at` relative to the window's current display (the same logical-size arithmetic used by `reapply_position`).
+    6. **Pin**: `hl.dsp.window.pin` (`action = "on"`), when the window is floating.
+    7. **Fullscreen / Maximize**: `hl.dsp.window.fullscreen` (`mode = "fullscreen"` or `"maximized"`, `action = "set"`) — applied after position because move fails on fullscreen windows.
+    8. **Workspace**: walked from last newly matched rule to first — `current` stops without moving the window, `id`/`special` move with `follow`, `monitor-slot`/`resolver` resolve and move with `follow` directly (without the sibling filter, falling through to earlier newly matched rules on decline or failure), and `none` (or a dynamic target while dynamic capabilities are missing) is skipped. A window already on the chosen target is not moved, and when no newly matched rule gives a target the window stays where it is. Workspace moves reapply the effective position on the destination and increment `counters.moved`.
+  - Window addresses are forgotten on `window.close`. Dispatcher errors or `{ ok = false }` results record `handler-failed` against that rule.
 
 ### How a match compiles
 
@@ -212,6 +231,7 @@ Both `Model.compileMatch` and `hypr/schema.lua`'s `compile_match` translate a va
 - **Regex mode** (or omitted `mode`): passes `match.class` through unchanged.
 - **Title**: omitted when `match.title` is empty (`""`); compiled to `^<escaped title>$` when `titleMode` is `"exact"`, or passed through unchanged when `titleMode` is `"regex"` (or omitted).
 - **Opened with**: when `match.initial` is `true`, emits `initial_class` (and `initial_title` if title is non-empty) instead of `class` (and `title`).
+- **Also when the title changes**: `match.titleChanges` adds no match property to the compiled table.
 
 Examples:
 
@@ -229,6 +249,7 @@ Examples:
 **Open on** chooses how a rule places a window:
 
 - **Anywhere** (`none`): leaves workspace placement alone and applies only the rule's other effects.
+- **Current workspace** (`current`): opens on the active workspace of the focused display, **overriding the workspace of every earlier matching rule** (**last match wins**, like any other target). **Focus** is hidden in the editor and `follow` is ignored by the loader. It is not a dynamic target: the loader emits `workspace = "unset"` for it and needs no event handler, and it is not counted by the **DYNAMIC** summary tile or `describe().dynamic`.
 - **Workspace** (`id`, `1`–`9999`): static Hyprland rule sending the window to that exact workspace number.
 - **Special workspace** (`special`, name `1`–`32` characters from `A-Z`, `a-z`, `0-9`, `_`, `-`): static Hyprland rule sending the window to `special:<name>`.
 - **Display slot** (`monitor-slot`): dynamic target naming a physical display by its EDID description (`desc:<description>`, stable across dock connector renames) and a slot `1`–`10`. Omarchy gives each physical monitor its own block of workspaces (10 by default, for example 1–10 on the built-in panel and 11–20 on the next monitor), and the loader asks `o.workspaces.workspace_id(monitor, slot)` for the live workspace number when a window opens. If that display is disconnected, the target declines quietly and no error is recorded. If the target workspace does not exist yet, the loader creates and reclaims it through `o.workspaces.focus(slot, monitor.name)`; if it already exists on another display, it moves the workspace onto the target display.
@@ -240,9 +261,11 @@ Every enabled valid rule registers through `o.window` (guarded with `pcall` per 
 
 After every rule, each registered rule with an effect besides its tag registers the same effects again, matched by its own tag (`{ tag = "window-rules:<id>" }`, `name = "window-rules/<id>/tagged"`). Once a rule adds a tag, Hyprland applies the rules that match on tags a second time, after all other rules, so a tag-based default loaded earlier, such as Omarchy's `floating-window` size and centering for Bitwarden, file pickers and terminals it floats, would otherwise replace the rule's layout, size and position. A failure registering this second rule records `register-failed` for the rule, which stays applied by class and title.
 
+- Each **Current workspace** rule (`current`) emits `workspace = "unset"` in both its own effects and its tag-matched re-registration, independent of dynamic capabilities, cancelling the `workspace` of every earlier matching rule so the window opens on the active workspace of the focused display.
 - When dynamic capabilities are present, each dynamic rule (`monitor-slot` or `resolver`) also emits `workspace = "unset"`. This cancels `workspace` from earlier static rules in `rules.json` — and **also cancels `workspace` from earlier rules written by hand outside the plugin** (those rules do not carry a plugin tag, so no fallback recovers them).
 - On `window.open`, the loader collects all registered rules whose `window-rules:<id>` tag is present on the window and walks them in **reverse array order** (last rule in `rules.json` first):
   - Rules with target `none` (and dynamic rules when dynamic capabilities are missing) are skipped for workspace selection.
+  - A **current** rule (`current`) is **terminal** and ends the walk immediately without moving the window — both when reached before any dynamic candidate and when reached after a later dynamic rule declined or failed (the window is already on the active workspace because `workspace = "unset"` applied). An earlier static or dynamic rule never moves a window whose last matching target is `current`.
   - A **dynamic** rule (`monitor-slot` or `resolver`) attempts to resolve its target:
     - If it resolves, it wins and the walk stops.
     - If it **declines quietly** (for example, a `monitor-slot` display is disconnected or a resolver returns `nil`), the walk continues to earlier candidates.
@@ -250,12 +273,15 @@ After every rule, each registered rule with an effect besides its tag registers 
   - A **static** rule (`id` or `special`) **ends the walk**:
     - If no later dynamic rule ran before it, Hyprland has already applied it (suppressing any earlier dynamic rule).
     - If a later dynamic rule declined, failed, or had a missing resolver (having set `workspace = "unset"`), the loader applies that earlier static target itself in `window.open` with **static semantics** — honoring its `follow` setting directly, **without** the sibling filter, reapplying effective position, and counting the move.
-- **Position** is resolved independently of the workspace target: the effective position is taken from the **last** matching tagged rule whose `position.type` is not `"none"`. After a loader move, if the window is floating (`window.floating ~= false`), the loader reapplies **Center** (via `hl.dsp.window.center`, when available) or **At** (adding the destination monitor's `x` and `y` origin via `hl.dsp.window.move`).
+- **Position** is resolved independently of the workspace target: the effective position is taken from the **last** matching tagged rule whose `position.type` is not `"none"`.
+  - For static registration (and tag-matched re-registration), **At** emits `move = { x, y }` for `"top-left"`, and uses Hyprland's monitor-relative move expressions for other corners: `"monitor_w-window_w-<x>"` for `top-right`/`bottom-right` and `"monitor_h-window_h-<y>"` for `bottom-left`/`bottom-right`, with plain numbers on the other axis (for example, `move = { "monitor_w-window_w-30", "monitor_h-window_h-22" }` for `"bottom-right"` at `30, 22`).
+  - After a loader move (and when applying a `titleChanges` rule), if the window is floating (`window.floating ~= false`), `reapply_position` reapplies **Center** (via `hl.dsp.window.center`, when available) or **At** (via `hl.dsp.window.move`). For `"top-left"`, it adds the destination monitor's `x` and `y` origin. For right or bottom anchors, it computes the destination monitor's logical size from its physical mode pixels (`round(width / scale)` and `round(height / scale)`, swapping width and height for an odd `transform`), reads the window's logical size from `hl.get_window(...).size` (falling back to the event window's `size`), evaluates `mon_w - win_w - x` (for `*-right`) and `mon_h - win_h - y` (for `bottom-*`), and adds the destination monitor's `x` and `y` origin; if either size is unknown, no move is dispatched and the window keeps its place.
 
-Rules apply only to windows opened after Hyprland loads them; saving changes or reloading Hyprland does not move windows that are already open.
+Rules apply to windows opened after Hyprland loads them (and to open windows whose title later starts matching a rule with `match.titleChanges: true`); saving changes or reloading Hyprland does not move windows that are already open.
 
 ### Focus and later windows
 
+- **Anywhere** (`none`) and **Current workspace** (`current`): **Focus** is hidden in the editor and `follow` is ignored by the loader.
 - **Static targets** (**Workspace**, **Special workspace**): **Follow** (`follow: true`) switches to the target workspace; **Stay** (`follow: false`) appends `silent` to Hyprland's workspace rule (`"<id> silent"` or `"special:<name> silent"`). The sibling rule below does **not** apply to static targets, including when the loader falls back to an earlier static rule after a dynamic rule declines or fails.
 - **Dynamic targets** (**Display slot**, **Resolver**):
   - If the window is already on the target workspace, nothing happens.
@@ -264,6 +290,101 @@ Rules apply only to windows opened after Hyprland loads them; saving changes or 
     - If a **sibling is open** and **none is on the target workspace**, the new window stays where it opened rather than being pulled away from its running app.
     - If a **sibling is open** and **one is already on the target workspace**, the new window moves **silently** (even when `follow: true`), so dialogs, menus, and toasts do not steal focus.
   - **Silent moves (`follow: false` or later sibling)**: when creating a missing target workspace pulled Hyprland onto it, the loader first returns the destination monitor (or the origin monitor when the target names none) to the regular workspace it was showing before — so every monitor keeps the regular workspace it showed, whether on another monitor or underneath an open special workspace on the same monitor. It then restores focus to the previously focused window on a **visible** workspace (using `focus_history_id` when Hyprland has already focused the new window, and including an open special workspace such as a drop-down console by focusing its monitor first — never focusing a window on a hidden special workspace, which would open it), or back to the previous monitor and regular workspace when no visible window had focus.
+
+### Worked example: Microsoft Teams compact meeting window
+
+Suppose a rule `teams` sends every `teams-for-linux` window to workspace `1`, while you want secondary Teams windows (which open with initial title `Microsoft Teams`) to stay on whichever workspace is active and the compact meeting window (whose title changes after opening to `Meeting compact view | <meeting> | Microsoft Teams`) to float in the bottom-right corner — 30 px from the right edge and 22 px from the bottom edge — on any display size.
+
+Place two rules **after** `teams` in `rules.json`:
+
+1. `teams-secondary`: matches class `teams-for-linux` with exact **Opened with** title `Microsoft Teams` (`initial: true`) and targets **Current workspace** (`{"type":"current"}`), overriding `teams`'s workspace `1` at map.
+2. `teams-meeting`: matches class `teams-for-linux` with **Title** **Regex** `^Meeting compact view.*` (including `.*` because Hyprland title regexes are RE2 full matches) and **Also when the title changes** (`titleChanges: true`), targeting **Current workspace**, **Layout** **Float**, and **Position** **At** **Bottom right** (`x: 30`, `y: 22`).
+
+```json
+{
+  "version": 1,
+  "revision": 1,
+  "rules": [
+    {
+      "id": "teams",
+      "name": "Teams",
+      "enabled": true,
+      "match": {
+        "mode": "apps",
+        "classes": ["teams-for-linux"],
+        "title": "",
+        "titleMode": "exact",
+        "initial": false
+      },
+      "workspace": { "type": "id", "id": 1 },
+      "follow": true,
+      "layout": "default",
+      "size": null,
+      "position": { "type": "none" },
+      "monitor": null,
+      "fullscreen": false,
+      "maximize": false,
+      "pin": false,
+      "opacity": null,
+      "noInitialFocus": false
+    },
+    {
+      "id": "teams-secondary",
+      "name": "Teams secondary",
+      "enabled": true,
+      "match": {
+        "mode": "apps",
+        "classes": ["teams-for-linux"],
+        "title": "Microsoft Teams",
+        "titleMode": "exact",
+        "initial": true
+      },
+      "workspace": { "type": "current" },
+      "follow": true,
+      "layout": "default",
+      "size": null,
+      "position": { "type": "none" },
+      "monitor": null,
+      "fullscreen": false,
+      "maximize": false,
+      "pin": false,
+      "opacity": null,
+      "noInitialFocus": false
+    },
+    {
+      "id": "teams-meeting",
+      "name": "Teams meeting",
+      "enabled": true,
+      "match": {
+        "mode": "apps",
+        "classes": ["teams-for-linux"],
+        "title": "^Meeting compact view.*",
+        "titleMode": "regex",
+        "initial": false,
+        "titleChanges": true
+      },
+      "workspace": { "type": "current" },
+      "follow": true,
+      "layout": "float",
+      "size": null,
+      "position": {
+        "type": "at",
+        "anchor": "bottom-right",
+        "x": 30,
+        "y": 22
+      },
+      "monitor": null,
+      "fullscreen": false,
+      "maximize": false,
+      "pin": false,
+      "opacity": null,
+      "noInitialFocus": false
+    }
+  ]
+}
+```
+
+When the compact meeting window opens, `teams-secondary` overrides `teams` with `workspace = "unset"` so the window opens on the focused display's active workspace. As soon as its title changes to `Meeting compact view | …`, `teams-meeting` applies once via dispatchers, floating the window and placing it 30 px from the right edge and 22 px from the bottom edge of its current display.
 
 ## Resolvers
 
@@ -337,9 +458,10 @@ Loading `hypr/window-rules.lua` with `dofile(path)` returns the loader module ta
 
 - **`api_version`** (integer, currently `1`): major version of the Lua API contract, following semantic versioning — backward-compatible additions keep the same `api_version`, and breaking changes increment it.
 - **`required_api`** (array of strings): the 14 Hyprland/Omarchy Lua paths required for dynamic targets (`o.workspaces.workspace_id`, `o.workspaces.focus`, `hl.on`, `hl.dispatch`, `hl.dsp.focus`, `hl.dsp.window.move`, `hl.dsp.workspace.move`, `hl.get_workspace`, `hl.get_monitor`, `hl.get_windows`, `hl.get_window`, `hl.get_active_window`, `hl.get_active_monitor`, `hl.get_active_workspace`). Static rule registration additionally requires `o.window`.
-- **`required_fields`** (table): field lists read by the dynamic handler on `HL.Window`, `HL.Monitor`, and `HL.Workspace`, checked against Hyprland's Lua stubs by `tests/contract_test.lua`.
+- **`title_api`** (array of strings): the 5 additional Hyprland dispatcher paths required on top of `required_api` to apply `match.titleChanges` rules when a window's title changes after opening (`hl.dsp.window.float`, `hl.dsp.window.resize`, `hl.dsp.window.tag`, `hl.dsp.window.pin`, `hl.dsp.window.fullscreen`).
+- **`required_fields`** (table): field lists read by the loader on `HL.Window` (`address`, `class`, `floating`, `focus_history_id`, `mapped`, `monitor`, `pid`, `size`, `tags`, `workspace`), `HL.Monitor` (`active_workspace`, `height`, `name`, `scale`, `transform`, `width`, `x`, `y`), and `HL.Workspace` (`id`, `monitor`, `name`, `special`, `visible`), checked against Hyprland's Lua stubs by `tests/contract_test.lua`.
 - **`register_resolver(name, spec)`**: registers or replaces a resolver; returns `true` on success and `false` on invalid arguments without raising.
-- **`load([path])`**: removes any previous `window.open` subscription, resets loader state and counters, reads `path` (defaulting to `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/io.github.ltecosta.window-rules/rules.json`, ignoring a relative `XDG_STATE_HOME`), falls back to `<path>.bak` if the primary file fails reading or validation (recording `using-backup`), checks static and dynamic capabilities, registers each enabled valid rule inside `pcall(o.window, schema.compile_match(rule.match), effects)` (recording `register-failed` and continuing if Hyprland refuses a rule), and subscribes to `hl.on("window.open", ...)` when dynamic capabilities are present and at least one enabled dynamic rule is registered. Returns `true` when the file is missing or loaded (including via backup), and `false` if loading failed without a valid backup, `o.window` is missing, or an unexpected error was caught (`handler-failed`).
+- **`load([path])`**: removes any previous event subscriptions, resets loader state and title-change tracking, reads `path` (defaulting to `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/io.github.ltecosta.window-rules/rules.json`, ignoring a relative `XDG_STATE_HOME`), falls back to `<path>.bak` if the primary file fails reading or validation (recording `using-backup`), checks static and dynamic capabilities, registers each enabled valid rule inside `pcall(o.window, schema.compile_match(rule.match), effects)` (recording `register-failed` and continuing if Hyprland refuses a rule), subscribes to `hl.on("window.open", ...)` when dynamic capabilities are present and at least one enabled dynamic rule is registered, and subscribes to `window.title`, `window.update_rules`, and `window.close` when both `required_api` and `title_api` are present and at least one enabled rule has `match.titleChanges: true` (recording `capability-missing` if `title_api` lacks a path while keeping rules registered natively). Returns `true` when the file is missing or loaded (including via backup), and `false` if loading failed without a valid backup, `o.window` is missing, or an unexpected error was caught (`handler-failed`).
 - **`describe()`**: returns a deterministic JSON string describing the current loader state (never raises). Fields:
   - `loaded` (boolean): `true`
   - `api` (integer): `api_version`
@@ -347,8 +469,8 @@ Loading `hypr/window-rules.lua` with `dofile(path)` returns the loader module ta
   - `schema` (integer): `1`
   - `revision` (integer): loaded document revision (`0` when missing or omitted)
   - `rules` (integer): count of enabled valid rules registered via `o.window`
-  - `dynamic` (integer): count of registered rules with active dynamic targets
-  - `counters` (object): `{ "opened": <int>, "matched": <int>, "moved": <int> }` — windows seen by `window.open`, windows with any `window-rules:<id>` tag, and windows moved by the loader (dynamic targets and static fallbacks); all three remain `0` when `dynamic` is `0` because `window.open` is only subscribed when at least one enabled dynamic rule is registered
+  - `dynamic` (integer): count of registered rules with active dynamic targets (`monitor-slot` or `resolver`; `current` targets and `titleChanges` do not count)
+  - `counters` (object): `{ "opened": <int>, "matched": <int>, "moved": <int> }` — `opened` and `matched` count windows seen by `window.open` and windows carrying any `window-rules:<id>` tag (both remain `0` when `dynamic` is `0` because `window.open` is only subscribed when at least one enabled dynamic rule is registered); `moved` counts windows moved by the loader (dynamic targets, static fallbacks, and workspace moves triggered by `match.titleChanges`)
   - `resolvers` (array, sorted by `name`): `{ "name", "label", "argLabel" }`
   - `errors` (array, deduplicated per `(id, index, code)`, capped at 200): `{ "id": <string|null>, "index": <1-based int|null>, "code": <string>, "detail": <string> }`
 - **`move_window(address, target, follow)`**: moves window `address` (without an `"address:"` prefix) to `target` (`{ workspace = <integer >= 1>, monitor = <connector name or nil>, slot = <integer >= 1 or nil> }`), following focus unless `follow == false`, using the same workspace-creation, monitor-reclaim, and silent focus-restoration logic as dynamic rules. Checks `required_api` first (recording `capability-missing` if unavailable). Returns `true` on success, `false` on invalid arguments, missing capabilities, or a caught error (`handler-failed`).
@@ -386,11 +508,12 @@ File limits: valid RFC 8259 JSON without a UTF-8 BOM, at most 1 MiB (1,048,576 b
 | `match.title` | string, 0–256 code points | `""` | `title` or `initial_title` (omitted when empty) |
 | `match.titleMode` | `"exact"` or `"regex"` | `"regex"` | `"exact"` compiles to `^<escaped>$`; `"regex"` passes through |
 | `match.initial` | boolean | `false` | `true` emits `initial_class` / `initial_title` instead of `class` / `title` |
-| `workspace` | `{"type":"none"}`, `{"type":"id","id":1..9999}`, `{"type":"special","name":"^[A-Za-z0-9_-]{1,32}$"}`, `{"type":"monitor-slot","monitor":"desc:…","slot":1..10}`, or `{"type":"resolver","resolver":"^[a-z0-9-]{1,32}$","arg":1..99}` | `{"type":"none"}` | static `workspace` for `id`/`special`; `workspace = "unset"` and `window.open` move for `monitor-slot`/`resolver` |
-| `follow` | boolean | `true` | static: `false` appends ` silent`; dynamic: see **Targets and precedence** |
+| `match.titleChanges` | boolean (`true` requires non-empty `match.title` and `match.initial` not `true`) | `false` | adds no match property; applies static effects once via dispatchers when the title starts matching after opening |
+| `workspace` | `{"type":"none"}`, `{"type":"current"}`, `{"type":"id","id":1..9999}`, `{"type":"special","name":"^[A-Za-z0-9_-]{1,32}$"}`, `{"type":"monitor-slot","monitor":"desc:…","slot":1..10}`, or `{"type":"resolver","resolver":"^[a-z0-9-]{1,32}$","arg":1..99}` | `{"type":"none"}` | `workspace = "unset"` for `current` (cancelling earlier rules); static `workspace` for `id`/`special`; `workspace = "unset"` and `window.open` move for `monitor-slot`/`resolver` |
+| `follow` | boolean | `true` | ignored for `none` and `current`; static: `false` appends ` silent`; dynamic: see **Targets and precedence** |
 | `layout` | `"default"`, `"tile"`, or `"float"` | `"default"` | `tile = true` / `float = true` (`"default"` emits nothing) |
 | `size` | `null` or `[w, h]` integers `1`–`16384` | `null` | `size = { w, h }` |
-| `position` | `{"type":"none"}`, `{"type":"center"}`, or `{"type":"at","x":0..16384,"y":0..16384}` | `{"type":"none"}` | `center = true` or `move = { x, y }` (monitor-relative) |
+| `position` | `{"type":"none"}`, `{"type":"center"}`, or `{"type":"at","anchor":"top-left"\|"top-right"\|"bottom-left"\|"bottom-right","x":0..16384,"y":0..16384}` (`anchor` optional, default `"top-left"`) | `{"type":"none"}` | `center = true`, `move = { x, y }` for `"top-left"`, or monitor-relative `move` expressions (`monitor_w-window_w-<x>`, `monitor_h-window_h-<y>`) for right/bottom anchors |
 | `monitor` | `null` or `desc:<description>` (6–128 code points, e.g. `desc:Vendor Model Serial`) | `null` | `monitor = "desc:…"` |
 | `fullscreen` | boolean (cannot combine with `maximize`) | `false` | `fullscreen = true` when `true` |
 | `maximize` | boolean (cannot combine with `fullscreen`) | `false` | `maximize = true` when `true` |
@@ -398,7 +521,13 @@ File limits: valid RFC 8259 JSON without a UTF-8 BOM, at most 1 MiB (1,048,576 b
 | `opacity` | `null` or number `0.05`–`1.0` | `null` | `opacity = "<n>"` |
 | `noInitialFocus` | boolean | `false` | `no_initial_focus = true` when `true` |
 
-`null` is accepted only for `size`, `monitor`, and `opacity`; omit any other optional field to take its default. Normalization keeps only the class key of the rule's `match.mode` (`classes` in `"apps"` mode, `class` in `"regex"` mode). Note that while omitting `match.mode` or `match.titleMode` in a hand-written file defaults to `"regex"` for compatibility with earlier files, rules created or captured in the panel start with `mode: "apps"` and `titleMode: "exact"`.
+`null` is accepted only for `size`, `monitor`, and `opacity`; omit any other optional field to take its default. Normalization keeps only the class key of the rule's `match.mode` (`classes` in `"apps"` mode, `class` in `"regex"` mode). Note that while omitting `match.mode` or `match.titleMode` in a hand-written file defaults to `"regex"`, rules created or captured in the panel start with `mode: "apps"` and `titleMode: "exact"`.
+
+Field semantics, write omission, and canonical key order:
+
+- **`workspace` type `"current"`**: takes no other keys; opens on the active workspace of the focused display and overrides every earlier matching rule's workspace (`workspace = "unset"`). Like `"none"`, validation ignores stray keys (and writers drop known stray keys while keeping unknown keys), and `"current"` is case-sensitive (`invalid-workspace` otherwise). `follow` is still validated as a boolean (`invalid-flag` if invalid) and kept as written, though the editor hides **Focus** and the loader ignores `follow`.
+- **`position` `"at"` `anchor`**: optional string in `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`; missing means `"top-left"` (an explicit `"top-left"` is valid). `x` and `y` (`0`–`16384`, logical `px`) measure distances from the anchored corner's edges: `x` from the left edge (`top-left`, `bottom-left`) or from the right edge to the window's right edge (`top-right`, `bottom-right`); `y` from the top edge (`top-left`, `top-right`) or from the bottom edge to the window's bottom edge (`bottom-left`, `bottom-right`). On `"at"`, a present `anchor` that is `null`, not a string, or not one of the four lowercase strings fails with `invalid-position`; `"none"` and `"center"` ignore stray `anchor` keys during validation and drop them on write. Writers (`Model.js` and the editor) **omit `anchor` when it is `"top-left"`**. Key order for `position`: `type`, `anchor`, `x`, `y` (followed by unknown keys).
+- **`match.titleChanges`**: optional boolean (default `false`). Valid when omitted or `false`, or `true` together with a non-empty `match.title` and `match.initial` not `true`; any non-boolean (including `null`) or `true` without a non-empty title or with `initial: true` fails with `invalid-flag`. Writers **omit `titleChanges` when it is `false`**. Key order for `match`: `mode`, `classes`, `class`, `title`, `titleMode`, `initial`, `titleChanges` (followed by unknown keys).
 
 Example `rules.json` with an **Apps**-mode rule and a **Regex**-mode rule:
 
@@ -497,16 +626,17 @@ Both `hypr/schema.lua` and `Model.js` enforce the same validation order and defa
 6. `match` (required object), `match.mode` (optional, default `"regex"`; `"apps"` or `"regex"`), and its class side: in `"apps"` mode, `match.classes` must be a JSON array of 1–32 strings of 1–256 code points without control characters; in `"regex"` mode, `match.class` must be 1–256 code points without control characters and passing the RE2 forbidden-construct scan → `invalid-class`.
 7. `match.titleMode` (optional, default `"regex"`; `"exact"` or `"regex"`) and `match.title` (optional, default `""`; `null` rejected): 0–256 code points without control characters, plus the RE2 forbidden-construct scan when `titleMode` is `"regex"` → `invalid-title`.
 8. `match.initial` (optional, default `false`; `null` rejected): boolean → `invalid-flag`.
-9. `workspace` (optional, default `{"type":"none"}`): valid `none`, `id`, `special`, `monitor-slot`, or `resolver` object → `invalid-workspace`.
-10. `follow` (optional, default `true`): boolean → `invalid-flag`.
-11. `layout` (optional, default `"default"`): `"default"`, `"tile"`, or `"float"` → `invalid-layout`.
-12. `size` (optional, default `null`): `null` or `[w, h]` integers `1`–`16384` → `invalid-size`.
-13. `position` (optional, default `{"type":"none"}`): valid `none`, `center`, or `at` (`x`, `y` integers `0`–`16384`) → `invalid-position`.
-14. `monitor` (optional, default `null`): `null` or `desc:<description>` string of 6–128 code points without control characters → `invalid-monitor`.
-15. Effect flags, in order — `fullscreen`, `maximize`, `pin`, `noInitialFocus` (each optional, default `false`): boolean → `invalid-flag`.
-16. `opacity` (optional, default `null`): `null` or finite number `0.05`–`1.0` → `invalid-opacity`.
-17. `fullscreen` and `maximize` both `true` → `conflicting-effects`.
-18. Non-blocking warning: `size` non-null or `position.type ~= "none"` while `layout ~= "float"` → `warn-geometry-not-floating`.
+9. `match.titleChanges` (optional, default `false`; `null` rejected): boolean, and when `true` requires a non-empty `match.title` and `match.initial` not `true` → `invalid-flag`.
+10. `workspace` (optional, default `{"type":"none"}`): valid `none`, `current`, `id`, `special`, `monitor-slot`, or `resolver` object → `invalid-workspace`.
+11. `follow` (optional, default `true`): boolean → `invalid-flag`.
+12. `layout` (optional, default `"default"`): `"default"`, `"tile"`, or `"float"` → `invalid-layout`.
+13. `size` (optional, default `null`): `null` or `[w, h]` integers `1`–`16384` → `invalid-size`.
+14. `position` (optional, default `{"type":"none"}`): valid `none`, `center`, or `at` (optional `anchor` in `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`, and `x`, `y` integers `0`–`16384`) → `invalid-position`.
+15. `monitor` (optional, default `null`): `null` or `desc:<description>` string of 6–128 code points without control characters → `invalid-monitor`.
+16. Effect flags, in order — `fullscreen`, `maximize`, `pin`, `noInitialFocus` (each optional, default `false`): boolean → `invalid-flag`.
+17. `opacity` (optional, default `null`): `null` or finite number `0.05`–`1.0` → `invalid-opacity`.
+18. `fullscreen` and `maximize` both `true` → `conflicting-effects`.
+19. Non-blocking warning: `size` non-null or `position.type ~= "none"` while `layout ~= "float"` → `warn-geometry-not-floating`.
 
 ## Diagnostics
 
@@ -529,7 +659,7 @@ Example output (pretty-printed):
   "dynamic": 2,
   "errors": [],
   "loaded": true,
-  "loaderVersion": "1.0.0",
+  "loaderVersion": "1.1.0",
   "resolvers": [
     {
       "argLabel": "Slot",
@@ -561,22 +691,22 @@ Errors are deduplicated per `(id, index, code)` and capped at 200 entries, so a 
 | `invalid-id` | `id` is missing or does not match `^[a-z0-9][a-z0-9-]{0,47}$` |
 | `duplicate-id` | Another earlier rule already uses this `id` (the first rule keeps it; later ones are skipped) |
 | `invalid-name` | `name` is missing, not 1–80 Unicode code points, invalid UTF-8, or contains a control character |
-| `invalid-flag` | `enabled`, `match.initial`, `follow`, `fullscreen`, `maximize`, `pin`, or `noInitialFocus` is not a boolean |
+| `invalid-flag` | `enabled`, `match.initial`, `match.titleChanges`, `follow`, `fullscreen`, `maximize`, `pin`, or `noInitialFocus` is not a boolean, or `match.titleChanges` is `true` without a non-empty `match.title` or with `match.initial: true` |
 | `invalid-class` | `match` is missing, `match.mode` is not `"apps"` or `"regex"`, `match.classes` is not 1–32 valid strings in `"apps"` mode, or `match.class` fails length, control-character, or refused-construct checks in `"regex"` mode |
 | `invalid-title` | `match.titleMode` is not `"exact"` or `"regex"`, or `match.title` fails length, control-character, or (in `"regex"` mode) refused-construct checks |
 | `pattern-syntax` | Editor-only: a regex-mode `match.class` or regex-mode `match.title` passed schema checks but did not compile in JavaScript `RegExp` (blocks saving only when new or edited) |
-| `invalid-workspace` | `workspace` is not a valid `none`, `id`, `special`, `monitor-slot`, or `resolver` target |
+| `invalid-workspace` | `workspace` is not a valid `none`, `current`, `id`, `special`, `monitor-slot`, or `resolver` target |
 | `invalid-layout` | `layout` is not `"default"`, `"tile"`, or `"float"` |
 | `invalid-size` | `size` is neither `null` nor `[w, h]` integers in `1`–`16384` |
-| `invalid-position` | `position` is not a valid `none`, `center`, or `at` (`x`, `y` integers in `0`–`16384`) |
+| `invalid-position` | `position` is not a valid `none`, `center`, or `at` (optional `anchor` in `"top-left"`, `"top-right"`, `"bottom-left"`, `"bottom-right"`, and `x`, `y` integers in `0`–`16384`) |
 | `invalid-monitor` | `monitor` is neither `null` nor a `desc:<description>` string of 6–128 code points without control characters |
 | `invalid-opacity` | `opacity` is neither `null` nor a number in `0.05`–`1.0` |
 | `conflicting-effects` | Both `fullscreen` and `maximize` are `true` on the same rule |
 | `resolver-missing` | A rule references a resolver name that was not registered with `window_rules.register_resolver` |
 | `resolver-failed` | A registered resolver raised an error or returned something other than `nil` or `{ workspace = <integer >= 1>, monitor = <string or nil> }` |
-| `capability-missing` | Hyprland or Omarchy lacks a required Lua function (`detail` is `"missing capability: <path>"`; missing `o.window` stops all rules, while any missing path in `required_api` disables dynamic targets and still registers static rules) |
+| `capability-missing` | Hyprland or Omarchy lacks a required Lua function (`detail` is `"missing capability: <path>"`; missing `o.window` stops all rules, any missing path in `required_api` disables dynamic targets and title-change subscriptions while still registering static rules, and any missing path in `title_api` disables title-change subscriptions while keeping rules registered natively) |
 | `register-failed` | Hyprland refused to register that rule via `o.window`; the rule is skipped and the remaining rules still load |
-| `handler-failed` | An unexpected Lua error was caught inside `load()`, the `window.open` handler, or `move_window()` |
+| `handler-failed` | An unexpected Lua error was caught inside `load()`, an event handler (`window.open`, `window.title`, `window.update_rules`, `window.close`), a title-change dispatcher (including `{ ok = false }`), or `move_window()` |
 
 ### Warning codes
 
@@ -592,7 +722,7 @@ Non-blocking warnings shown in the editor:
 
 ### Diagnostics freshness, loader notes, and Hyprland config errors
 
-The panel queries `window_rules.describe()` and `hyprctl configerrors` at startup, when opened, after every save (`hyprctl reload` → `describe()` → `configerrors`), on Hyprland's `configreloaded` event, and whenever `rules.json` changes outside this bar (such as a hand edit or a save from another monitor's bar). Opening the panel clears status errors from an earlier save and re-checks the loader; `configreloaded` and external file changes refresh loader state and config errors while keeping any existing save error visible. `omarchy-shell io.github.ltecosta.window-rules state` reflects these refreshes automatically. (Runtime errors recorded on a later `window.open` without a reload or file change appear on the next panel open, reload, or file change.)
+The panel queries `window_rules.describe()` and `hyprctl configerrors` at startup, when opened, after every save (`hyprctl reload` → `describe()` → `configerrors`), on Hyprland's `configreloaded` event, and whenever `rules.json` changes outside this bar (such as a hand edit or a save from another monitor's bar). Opening the panel clears status errors from an earlier save and re-checks the loader; `configreloaded` and external file changes refresh loader state and config errors while keeping any existing save error visible. `omarchy-shell io.github.ltecosta.window-rules state` reflects these refreshes automatically. (Runtime errors recorded on a later `window.open` or title change without a reload or file change appear on the next panel open, reload, or file change.)
 
 Any Hyprland configuration errors (up to 50 lines) and any loader compatibility notes appear above the rule list:
 

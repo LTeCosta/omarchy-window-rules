@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.0
+
+### Panel
+- **Open on** adds **Current workspace** (`{"type":"current"}`) right after **Anywhere**, with its own list glyph, `current` badge, and **Focus** hidden; it is not counted in the **DYNAMIC** summary tile.
+- **Position > At** adds a **From** corner dropdown (**Top left**, **Top right**, **Bottom left**, **Bottom right**) with edge-aware **X** and **Y** detail lines (`From the left edge` / `From the right edge`, `From the top edge` / `From the bottom edge`); changing the corner keeps the offsets, and switching away from **At** and back restores both the corner and offsets.
+- The bar icon tooltip reads `Window Rules` with the summary line `Decide where and how windows open · Click: open the panel`.
+
+### Matching
+- Added the **Also when the title changes** toggle (`match.titleChanges`) in **MATCH**, shown while **Title** is not **Off** and **Opened with** is off, cleared automatically when turning **Title** to **Off** or **Opened with** on, and validated against an empty title or `match.initial: true` (`invalid-flag`).
+- Writers omit `position.anchor` when `"top-left"` and `match.titleChanges` when `false`, keeping existing files byte-identical.
+
+### Capture and IPC
+- Floating-window capture measures **Position > At** from the corner nearest the window's center on its display (ties to top and left) using the monitor's logical size (`round(px / scale)`, swapped for odd `transform`), falling back to top-left when the display or window size is unknown and clamping negative offsets with `capture-position-clamped`.
+
+### Loader
+- `{"type":"current"}` emits `workspace = "unset"` in both the rule's own effects and its tag-matched re-registration (ignoring `follow`) and terminates the `window.open` candidate walk without moving the window, overriding every earlier matching rule's workspace.
+- Anchored `at` positions emit Hyprland monitor-relative `move` expressions (`monitor_w-window_w-<x>` for right corners, `monitor_h-window_h-<y>` for bottom corners, plain numbers otherwise) and apply the same logical-size corner arithmetic in `reapply_position`.
+- When a rule has `match.titleChanges: true`, the loader subscribes to `window.title`, `window.update_rules`, and `window.close` (requiring `title_api` on top of `required_api`) and applies the static effects of each newly matching rule once per window, with dispatchers in rule order, when the title starts matching after opening.
+
+### Tests
+- Added JS, Lua, conformance, and headless Quickshell smoke tests covering the `current` workspace target, anchored positions, nearest-corner capture, `match.titleChanges`, and the Microsoft Teams compact meeting rules.
+
 ## 1.0.1
 
 ### Loader
