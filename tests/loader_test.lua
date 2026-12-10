@@ -2743,9 +2743,19 @@ H.test("titleChanges: a rule that already matched at map or before the change is
     workspace = { id = 2, name = "2" }, tags = { "window-rules:teams*", "window-rules:teams-meeting*" },
   })
   world.retitle(win, "Meeting compact view | B", { "teams", "teams-meeting" })
+  -- Its first title change only marks it applied, so that a reload after the
+  -- title stops matching (which drops the rule's own tag) does not apply it.
+  local list = world.dispatches_for("0xm1")
+  H.assert_eq(#list, 1)
+  H.assert_eq(list[1].kind, "window.tag")
+  H.assert_eq(list[1].arg.tag, "+window-rules-applied:teams-meeting")
   world.retitle(win, "Something else", { "teams" })
+  with_temp_rules({ version = 1, rules = teams_rules() }, function(path)
+    loader.load(path)
+  end)
   world.retitle(win, "Meeting compact view | C", { "teams", "teams-meeting" })
-  H.assert_eq(#world.dispatches_for("0xm1"), 0)
+  world.retitle(win, "Meeting compact view | D", { "teams", "teams-meeting" })
+  H.assert_eq(#world.dispatches_for("0xm1"), 1, "never applied, marked once")
 
   -- Without a title change first, a rule update applies nothing.
   local other = world.open({
@@ -3154,29 +3164,154 @@ H.test("titleChanges: the applied mark is its own tag, so tag-matched effects fo
   H.assert_eq(#world.dispatches_for("0xd1"), before)
 end)
 
-H.test("titleChanges: a title change while the window is hidden leaves nothing pending", function()
-  local world = title_world()
-  with_temp_rules({ version = 1, rules = teams_rules() }, function(path)
+H.test("window.open: a failed workspace move does not place the window on the target's monitor", function()
+  local here = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local there = { name = "DP-2", block = 1, x = 1920, y = 0, width = 2560, height = 1440, scale = 1, transform = 0 }
+  local refuse = true
+  local env = make_env({
+    monitors = { ["DP-2"] = there, ["desc:Vendor Model Serial"] = there },
+    workspaces = { [5] = { id = 5, monitor = there }, [12] = { id = 12, monitor = there } },
+    windows_by_addr = {
+      ["0xq1"] = { address = "0xq1", size = { x = 400, y = 300 }, monitor = here },
+      ["0xq2"] = { address = "0xq2", size = { x = 400, y = 300 }, monitor = here },
+    },
+    dispatch_result = function(action)
+      if refuse and action.kind == "window.move" and action.arg.workspace ~= nil then
+        return { ok = false, error = "Invalid workspace", level = "error", code = "invalid_argument" }
+      end
+      return { ok = true }
+    end,
+  })
+  H.assert_true(loader.register_resolver("never", { resolve = function() return nil end }))
+  local corner = { type = "at", anchor = "bottom-right", x = 10, y = 10 }
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      { id = "home", name = "Home", match = { class = "^q$" }, workspace = { type = "id", id = 5 }, layout = "float", position = corner },
+      { id = "none", name = "None", match = { class = "^q$" }, workspace = { type = "resolver", resolver = "never", arg = 1 } },
+      {
+        id = "slot", name = "Slot", match = { class = "^s$" }, layout = "float", position = corner,
+        workspace = { type = "monitor-slot", monitor = "desc:Vendor Model Serial", slot = 2 },
+      },
+    }, json.array_mt),
+  }, function(path)
     loader.load(path)
   end)
-  local win = world.open({
-    address = "0xh1", class = "teams-for-linux", title = "Microsoft Teams", floating = false, hidden = true,
-    workspace = { id = 3, name = "3" }, tags = { "window-rules:teams*" },
-  })
-  -- Hidden (an inactive group member): Hyprland does not re-match its rules,
-  -- so no update_rules follows this title change.
-  world.retitle(win, "Meeting compact view | Z | Microsoft Teams", { "teams" })
-  -- A later unrelated update_rules (focus, pin...) after it is shown must not
-  -- act on that stale title change.
-  win.hidden = false
-  subscription_for(world.env, "window.update_rules")(win)
-  H.assert_eq(#world.dispatches_for("0xh1"), 0)
+  local cb = env.calls.subscriptions[1].cb
+  local function kinds()
+    local out = {}
+    for i = 1, #env.calls.dispatches do
+      local d = env.calls.dispatches[i]
+      out[#out + 1] = d.kind .. (d.arg.workspace and ":" .. d.arg.workspace or "") .. (d.arg.x and "@" .. d.arg.x or "")
+    end
+    return out
+  end
 
-  -- The next title change while shown applies the rule.
-  world.retitle(win, "Meeting compact view | Z (2) | Microsoft Teams", { "teams", "teams-meeting" })
-  local list = world.dispatches_for("0xh1")
-  H.assert_eq(list[1].arg.tag, "+window-rules-applied:teams-meeting")
-  H.assert_eq(list[2].kind, "window.float")
+  -- Static fallback: the move to 5 fails, so no position on DP-2.
+  cb({ address = "0xq1", class = "q", pid = 1, floating = true, workspace = { id = 1, name = "1" }, tags = { "window-rules:home*", "window-rules:none*" } })
+  H.assert_deep_eq(kinds(), { "window.move:5" })
+  -- Dynamic target: the move to 12 fails, so no position either.
+  cb({ address = "0xq2", class = "s", pid = 2, floating = true, workspace = { id = 1, name = "1" }, tags = { "window-rules:slot*" } })
+  H.assert_deep_eq(kinds(), { "window.move:5", "window.move:12" })
+  H.assert_eq(decode_describe().counters.moved, 0, "a failed move is not counted")
+
+  -- When the move succeeds the position follows on the destination monitor.
+  refuse = false
+  cb({ address = "0xq2", class = "s", pid = 3, floating = true, workspace = { id = 1, name = "1" }, tags = { "window-rules:slot*" } })
+  local last = env.calls.dispatches[#env.calls.dispatches]
+  H.assert_eq(last.arg.x, 1920 + 2560 - 400 - 10)
+  H.assert_eq(decode_describe().counters.moved, 1)
+end)
+
+H.test("titleChanges: display-slot and resolver targets move through the title path, failures recorded per rule", function()
+  local here = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local there = { name = "DP-2", block = 1, x = 1920, y = 0, width = 2560, height = 1440, scale = 1, transform = 0 }
+  local refuse = nil
+  local world = title_world({
+    monitors = { ["DP-1"] = here, ["DP-2"] = there, ["desc:Vendor Model Serial"] = there },
+    workspaces = { [4] = { id = 4, monitor = there }, [12] = { id = 12, monitor = there }, [15] = { id = 15, monitor = there } },
+    dispatch_result = function(action)
+      if refuse and action.kind == "window.move" and action.arg.workspace ~= nil then
+        if refuse == "raise" then
+          error("workspace move exploded")
+        end
+        return { ok = false, error = "Invalid workspace", level = "error", code = "invalid_argument" }
+      end
+      return { ok = true }
+    end,
+  })
+  H.assert_true(loader.register_resolver("to-15", { resolve = function() return { workspace = 15, monitor = "DP-2" } end }))
+  local corner = { type = "at", anchor = "bottom-right", x = 10, y = 10 }
+  local function rule(id, title, workspace)
+    return {
+      id = id, name = id, match = { class = "^app$", title = title, titleChanges = true },
+      layout = "float", position = corner, workspace = workspace,
+    }
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("slot", "^Slot.*", { type = "monitor-slot", monitor = "desc:Vendor Model Serial", slot = 2 }),
+      rule("ext", "^Ext.*", { type = "resolver", resolver = "to-15", arg = 1 }),
+      rule("home", "^Home.*", { type = "id", id = 4 }),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local n = 0
+  local function run(title, id)
+    n = n + 1
+    local address = "0xy" .. n
+    local win = world.open({
+      address = address, class = "app", title = "start", pid = 800 + n, floating = false, monitor = here,
+      size = { x = 400, y = 300 }, workspace = { id = 1, name = "1" }, tags = {},
+    })
+    world.retitle(win, title, { id })
+    local out = {}
+    for _, d in ipairs(world.dispatches_for(address)) do
+      out[#out + 1] = d.kind .. (d.arg.workspace and ":" .. d.arg.workspace or "") .. (d.arg.x and "@" .. d.arg.x or "")
+    end
+    return out
+  end
+  local here_x = 1920 - 400 - 10
+  local there_x = 1920 + 2560 - 400 - 10
+
+  -- Successful moves: placed on DP-1 first, then again on DP-2.
+  H.assert_deep_eq(run("Slot", "slot"),
+    { "window.tag", "window.float", "window.move@" .. here_x, "window.move:12", "window.move@" .. there_x })
+  H.assert_deep_eq(run("Ext", "ext"),
+    { "window.tag", "window.float", "window.move@" .. here_x, "window.move:15", "window.move@" .. there_x })
+  H.assert_eq(#decode_describe().errors, 0)
+
+  -- A failed or raising move: recorded against that rule, the window stays
+  -- placed on its own monitor.
+  for _, mode in ipairs({ "fail", "raise" }) do
+    refuse = mode
+    with_temp_rules({
+      version = 1,
+      rules = setmetatable({
+        rule("slot", "^Slot.*", { type = "monitor-slot", monitor = "desc:Vendor Model Serial", slot = 2 }),
+        rule("ext", "^Ext.*", { type = "resolver", resolver = "to-15", arg = 1 }),
+        rule("home", "^Home.*", { type = "id", id = 4 }),
+      }, json.array_mt),
+    }, function(path)
+      loader.load(path)
+    end)
+    H.assert_deep_eq(run("Slot", "slot"), { "window.tag", "window.float", "window.move@" .. here_x, "window.move:12" })
+    H.assert_deep_eq(run("Ext", "ext"), { "window.tag", "window.float", "window.move@" .. here_x, "window.move:15" })
+    H.assert_deep_eq(run("Home", "home"), { "window.tag", "window.float", "window.move@" .. here_x, "window.move:4" })
+    local desc = decode_describe()
+    H.assert_eq(#desc.errors, 3, mode)
+    local by_id = {}
+    for _, e in ipairs(desc.errors) do
+      by_id[e.id] = e
+    end
+    H.assert_eq(by_id.slot.index, 1)
+    H.assert_eq(by_id.ext.index, 2)
+    H.assert_eq(by_id.home.index, 3)
+    H.assert_eq(by_id.slot.code, "handler-failed")
+    H.assert_eq(desc.counters.moved, 0)
+  end
 end)
 
 H.test("load() again removes every subscription, the title handlers included", function()

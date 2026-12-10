@@ -48,7 +48,6 @@ M.required_fields = {
     "class",
     "floating",
     "focus_history_id",
-    "hidden",
     "mapped",
     "monitor",
     "pid",
@@ -338,6 +337,12 @@ local function default_send(action)
   return _G.hl.dispatch(action)
 end
 
+-- Whether a dispatch result says the action failed: Hyprland returns
+-- { ok = false, error = ... } instead of raising.
+local function dispatch_failed(res)
+  return type(res) == "table" and res.ok == false
+end
+
 local function is_on_visible_workspace(window)
   return window ~= nil and window.workspace ~= nil and window.workspace.visible == true
 end
@@ -554,7 +559,7 @@ local function move_window_internal(address, target, follow, position, window, s
     }))
   end
 
-  send(hl_api.dsp.window.move({
+  local moved = send(hl_api.dsp.window.move({
     workspace = ws_str,
     follow = follow == true,
     window = "address:" .. address,
@@ -575,7 +580,13 @@ local function move_window_internal(address, target, follow, position, window, s
     end
   end
 
+  -- A window the move left where it was keeps its place: the position
+  -- belongs to the target's monitor.
+  if dispatch_failed(moved) then
+    return false
+  end
   reapply_position(address, target, position, window, send)
+  return true
 end
 
 -- Returns (has_sibling, sibling_on_target) among windows sharing (pid, class)
@@ -681,11 +692,14 @@ end
 
 local function move_to_static(window, rule, target, position, send)
   send = send or default_send
-  send(_G.hl.dsp.window.move({
+  local moved = send(_G.hl.dsp.window.move({
     workspace = tostring(target.workspace),
     follow = rule.follow == true,
     window = "address:" .. window.address,
   }))
+  if dispatch_failed(moved) then
+    return
+  end
   reapply_position(window.address, target, position, window, send)
   state.counters.moved = state.counters.moved + 1
 end
@@ -828,8 +842,9 @@ local function handle_window_open(window)
   end
 
   local follow = winning_rule.follow and not has_sibling
-  move_window_internal(window.address, target, follow, effective_position, window)
-  state.counters.moved = state.counters.moved + 1
+  if move_window_internal(window.address, target, follow, effective_position, window) then
+    state.counters.moved = state.counters.moved + 1
+  end
 end
 
 local function on_window_open(window)
@@ -847,9 +862,9 @@ local function send_for(entry)
     local ok, res = pcall(_G.hl.dispatch, action)
     if not ok then
       add_error(entry.rule.id, "handler-failed", tostring(res), entry.index)
-      return nil
+      return { ok = false, error = tostring(res) }
     end
-    if type(res) == "table" and res.ok == false then
+    if dispatch_failed(res) then
       add_error(entry.rule.id, "handler-failed", tostring(res.error or "dispatch failed"), entry.index)
     end
     return res
@@ -984,8 +999,9 @@ local function apply_title_rules(window, entries)
       if entry.kind == "static" then
         move_to_static(current, rule, target, position, send)
       else
-        move_window_internal(address, target, rule.follow == true, position, current, send)
-        state.counters.moved = state.counters.moved + 1
+        if move_window_internal(address, target, rule.follow == true, position, current, send) then
+          state.counters.moved = state.counters.moved + 1
+        end
       end
     end)
     if done then
@@ -995,40 +1011,55 @@ local function apply_title_rules(window, entries)
 end
 
 -- window.title runs before Hyprland matches the window's rules against the
--- new title. Remember the titleChanges rules whose tag it already carries
--- (they matched at map or before this change and are never applied again)
--- or that the loader already applied (its mark survives a reload), and wait
--- for the window.update_rules that follows the change.
+-- new title. Remember the titleChanges rules that the loader already applied
+-- (its mark survives a reload) or whose tag the window already carries (they
+-- matched at map or before this change and are never applied again; they get
+-- the mark too, so a reload after the title stops matching does not apply
+-- them a second time), and wait for the window.update_rules that follows.
 --
--- Hyprland does not match the rules of an unmapped or hidden window (an
--- inactive member of a group) again on a title change, and showing it later
--- re-checks only its group and workspace rules
--- (WindowRuleApplicator::propertiesChanged, Group.cpp in 0.57.2). Such a
--- title change is skipped: the rule applies at the window's next title
--- change while it is shown, like its native rule's other effects.
+-- A title change before the window maps is ignored: Hyprland applies the
+-- rules that match at map itself. Hyprland does not match the rules of a
+-- hidden window (an inactive member of a group) again on a title change, and
+-- showing it re-checks only its group and workspace rules
+-- (WindowRuleApplicator::propertiesChanged, Group.cpp in 0.57.2); no
+-- window.update_rules follows, so such a rule applies only once Hyprland
+-- matches it, at the window's next title change while it is shown.
 local function handle_window_title(window)
   if window == nil or type(window.address) ~= "string" or window.address == "" then
     return
   end
-  if window.mapped == false or window.hidden == true then
-    local seen = title_seen[window.address]
+  local seen = title_seen[window.address]
+  if window.mapped == false then
     if seen then
       seen.pending = false
     end
     return
   end
-  local seen = title_seen[window.address]
   if not seen then
     seen = { pending = false, handled = {} }
     title_seen[window.address] = seen
   end
+  -- The mark's own tag dispatch makes Hyprland update the rules; nothing is
+  -- pending until the marks are out.
+  seen.pending = false
   local carried = tag_ids(window, RULE_TAG)
   local applied = tag_ids(window, APPLIED_TAG)
+  local to_mark = {}
   for i = 1, #title_rules do
-    local id = title_rules[i].rule.id
-    if carried[id] or applied[id] then
+    local entry = title_rules[i]
+    local id = entry.rule.id
+    if applied[id] then
       seen.handled[id] = true
+    elseif carried[id] then
+      seen.handled[id] = true
+      to_mark[#to_mark + 1] = entry
     end
+  end
+  for i = 1, #to_mark do
+    local entry = to_mark[i]
+    step(entry, function(send)
+      send(_G.hl.dsp.window.tag({ tag = "+" .. APPLIED_TAG .. ":" .. entry.rule.id, window = "address:" .. window.address }))
+    end)
   end
   seen.pending = true
 end
@@ -1044,7 +1075,7 @@ local function handle_window_update_rules(window)
     return
   end
   seen.pending = false
-  if window.mapped == false or window.hidden == true then
+  if window.mapped == false then
     return
   end
   local carried = tag_ids(window, RULE_TAG)
