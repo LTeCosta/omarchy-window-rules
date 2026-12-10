@@ -574,7 +574,7 @@ Object.assign(tests, {
     // Markup-shaped text stays as written, on one line.
     assert.deepStrictEqual(badge({ type: "monitor-slot", monitor: "desc:<b>x</b>\n", slot: 2 }).args, ["2", "<b>x</b>"])
     assert.deepStrictEqual(plain(Model.targetBadge(null)), { key: "badge.none", args: [] })
-    const placeholders = { "badge.none": 0, "badge.workspace": 1, "badge.special": 1, "badge.monitorSlot": 2, "badge.resolver": 2 }
+    const placeholders = { "badge.none": 0, "badge.current": 0, "badge.workspace": 1, "badge.special": 1, "badge.monitorSlot": 2, "badge.resolver": 2 }
     for (const [key, n] of Object.entries(placeholders)) {
       assert.strictEqual(typeof catalog[key], "string", key)
       for (let i = 1; i <= n; i++) assert.ok(catalog[key].includes("%" + i), key + " %" + i)
@@ -582,7 +582,8 @@ Object.assign(tests, {
   },
 
   "targetGlyph has one glyph per target type and a fallback"() {
-    const types = ["none", "id", "special", "monitor-slot", "resolver", "invalid"]
+    const types = [...Model.WORKSPACE_TYPES, "invalid"]
+    assert.deepStrictEqual(Object.keys(Model.TARGET_GLYPHS).sort(), [...types].sort())
     const glyphs = types.map(type => Model.targetGlyph(type))
     assert.strictEqual(new Set(glyphs).size, types.length)
     for (const glyph of glyphs) assert.strictEqual([...glyph].length, 1)
@@ -635,7 +636,7 @@ Object.assign(tests, {
   },
 
   "every target key has its text and placeholders in en.json"() {
-    const placeholders = { "target.none": 0, "target.workspace": 1, "target.special": 1, "target.monitorSlot": 2, "target.resolver": 2 }
+    const placeholders = { "target.none": 0, "target.current": 0, "target.workspace": 1, "target.special": 1, "target.monitorSlot": 2, "target.resolver": 2 }
     for (const [key, n] of Object.entries(placeholders)) {
       assert.strictEqual(typeof catalog[key], "string", key)
       for (let i = 1; i <= n; i++) assert.ok(catalog[key].includes("%" + i), key + " %" + i)
@@ -1500,6 +1501,211 @@ Object.assign(tests, {
     assert.ok(Model.LOADER_CODES.includes("register-failed"))
     assert.strictEqual(Model.errorKey("register-failed"), "error.register-failed")
     assert.strictEqual(typeof catalog["error.register-failed"], "string")
+  }
+})
+
+// ---------- The current workspace target and anchored positions ----------
+
+// Displays as `hyprctl monitors -j` prints them: width and height in physical px.
+const HYPR_MONITORS = [
+  { id: 0, name: "eDP-1", description: "Example Panel A1", x: 0, y: 0, width: 2560, height: 1600, scale: 1.6, transform: 0 },
+  { id: 1, name: "DP-2", description: "Example Display B2", x: 1600, y: 0, width: 3440, height: 1440, scale: 1.25, transform: 0 }
+]
+// A window of 400x200 at `rel` on MONITORS[1] (3440x1440 logical at 1600,-200).
+const box = (rel, over = {}) => win({ floating: true, size: [400, 200], at: [1600 + rel[0], -200 + rel[1]], ...over })
+const captured = (client, monitors = MONITORS) => plain(Model.ruleFromWindow(client, monitors, []))
+
+Object.assign(tests, {
+  "the current workspace is a target type of its own, listed right after anywhere"() {
+    assert.ok(Model.WORKSPACE_TYPES.includes("current"))
+    assert.strictEqual(Model.WORKSPACE_TYPES.indexOf("current"), Model.WORKSPACE_TYPES.indexOf("none") + 1)
+    assert.strictEqual(status({ workspace: { type: "current" } }), "ok")
+    assert.strictEqual(status({ workspace: { type: "current" }, follow: false }), "ok")
+    assert.strictEqual(status({ workspace: { type: "current" }, follow: 1 }), "invalid-flag")
+    assert.strictEqual(status({ workspace: { type: "CURRENT" } }), "invalid-workspace")
+    assert.strictEqual(status({ workspace: { type: "current", id: "<b>x</b>", slot: -1 } }), "ok")
+    // follow is kept as written: the editor hides it, and the loader ignores it.
+    assert.strictEqual(validate([base({ workspace: { type: "current" }, follow: false })]).rules[0].rule.follow, false)
+  },
+
+  "the current workspace has its own summary, badge and glyph, whatever stray keys it holds"() {
+    const markup = { type: "current", id: 4, name: "<b>x</b>", monitor: "desc:<i>y</i>", resolver: "<s>", arg: 2 }
+    for (const workspace of [{ type: "current" }, markup]) {
+      assert.deepStrictEqual(plain(Model.targetSummary(base({ workspace }), [{ name: "<s>", label: "<b>R</b>" }])),
+        { key: "target.current", args: [] })
+      assert.deepStrictEqual(plain(Model.targetBadge(base({ workspace }))), { key: "badge.current", args: [] })
+    }
+    assert.strictEqual(catalog["target.current"], "Current workspace")
+    assert.strictEqual(catalog["badge.current"], "current")
+    assert.strictEqual(catalog["option.target.current"], "Current workspace")
+    const glyph = Model.targetGlyph("current")
+    assert.strictEqual([...glyph].length, 1)
+    for (const other of ["none", "id", "special", "monitor-slot", "resolver", "invalid"]) assert.notStrictEqual(glyph, Model.targetGlyph(other))
+  },
+
+  "a current workspace row is listed with its badge and is not counted as dynamic"() {
+    const list = [
+      valid("a", { workspace: { type: "current", name: "<b>x</b>" } }),
+      valid("b", { workspace: { type: "monitor-slot", monitor: "desc:Example Panel A1", slot: 2 } }),
+      valid("c", { workspace: { type: "current" }, enabled: false })]
+    const rows = plain(Model.listRows(list, [], []))
+    assert.deepStrictEqual(rows.map(r => r.target), ["current", "monitor-slot", "current"])
+    assert.deepStrictEqual(rows[0].badge, { key: "badge.current", args: [] })
+    assert.deepStrictEqual(rows[0].summary, { key: "target.current", args: [] })
+    assert.deepStrictEqual(plain(Model.summaryCounts(rows, null, "")), { total: 3, enabled: 2, dynamic: 1, moved: null, errors: 0 })
+  },
+
+  "workspaceFor switches to and from the current workspace"() {
+    assert.deepStrictEqual(plain(Model.workspaceFor("current", { type: "id", id: 4, name: "<b>x</b>" })), { type: "current" })
+    assert.deepStrictEqual(plain(Model.workspaceFor("id", { type: "current" })), { type: "id", id: 1 })
+    assert.deepStrictEqual(plain(Model.workspaceFor("none", { type: "current" })), { type: "none" })
+  },
+
+  "a current workspace is written with its unknown keys only, like the other types"() {
+    const rule = base({ workspace: { hint: "<b>kept</b>", slot: 3, type: "current", id: 4 }, follow: false })
+    const written = JSON.parse(Model.serializeDocument(null, [rule], 1)).rules[0]
+    assert.deepStrictEqual(written.workspace, { type: "current", hint: "<b>kept</b>" })
+    assert.deepStrictEqual(Object.keys(written.workspace), ["type", "hint"])
+    assert.strictEqual(written.follow, false)
+  },
+
+  "ANCHORS and DEFAULT_ANCHOR name the four corners, each with its option text"() {
+    assert.deepStrictEqual(plain(Model.ANCHORS), ["top-left", "top-right", "bottom-left", "bottom-right"])
+    assert.strictEqual(Model.DEFAULT_ANCHOR, "top-left")
+    for (const anchor of Model.ANCHORS) assert.strictEqual(typeof catalog["option.anchor." + anchor], "string", anchor)
+  },
+
+  "an anchor is checked only on an at position"() {
+    const at = (anchor, x = 30, y = 22) => status({ layout: "float", position: { type: "at", anchor, x, y } })
+    for (const anchor of Model.ANCHORS) assert.strictEqual(at(anchor), "ok", anchor)
+    assert.strictEqual(status({ layout: "float", position: { type: "at", x: 30, y: 22 } }), "ok")
+    for (const anchor of ["", "center", "TOP-LEFT", "top_left", " top-left", "<b>top-left</b>", null, 0, true, [], {}, ["top-left"]])
+      assert.strictEqual(at(anchor), "invalid-position", JSON.stringify(anchor))
+    assert.strictEqual(at("bottom-right", -1, 0), "invalid-position")
+    assert.strictEqual(at("bottom-right", 0, 16385), "invalid-position")
+    assert.strictEqual(at("bottom-right", 1.5, 0), "invalid-position")
+    for (const type of ["none", "center"])
+      assert.strictEqual(status({ layout: "float", position: { type, anchor: "<b>x</b>" } }), "ok", type)
+    // The validated rule keeps the anchor as written.
+    assert.strictEqual(validate([base({ layout: "float", position: { type: "at", anchor: "top-left", x: 1, y: 2 } })]).rules[0].rule.position.anchor, "top-left")
+  },
+
+  "positionAnchor reads a missing or unknown anchor as the default"() {
+    assert.strictEqual(Model.positionAnchor({ type: "at", anchor: "bottom-right", x: 1, y: 2 }), "bottom-right")
+    for (const position of [{ type: "at", x: 1, y: 2 }, { type: "at", anchor: "<b>x</b>" }, { anchor: 3 }, null, undefined, "bottom-right"])
+      assert.strictEqual(Model.positionAnchor(position), Model.DEFAULT_ANCHOR, JSON.stringify(position))
+  },
+
+  "an anchored position is written as type, anchor, x, y, and the default corner is left out"() {
+    const write = position => JSON.parse(Model.serializeDocument(null, [base({ layout: "float", position })], 1)).rules[0].position
+    const anchored = write({ note: "<i>kept</i>", y: 22, x: 30, anchor: "bottom-right", type: "at" })
+    assert.deepStrictEqual(Object.keys(anchored), ["type", "anchor", "x", "y", "note"])
+    assert.deepStrictEqual(anchored, { type: "at", anchor: "bottom-right", x: 30, y: 22, note: "<i>kept</i>" })
+    assert.deepStrictEqual(write({ type: "at", anchor: "top-left", x: 1, y: 2 }), { type: "at", x: 1, y: 2 })
+    assert.deepStrictEqual(write({ type: "center", anchor: "bottom-right", x: 1 }), { type: "center" })
+    assert.deepStrictEqual(write({ type: "none", anchor: "top-right" }), { type: "none" })
+    // A rule that does not use anchors is written byte for byte as before.
+    const plainAt = base({ layout: "float", position: { type: "at", x: 40, y: 60 } })
+    const explicit = base({ layout: "float", position: { type: "at", anchor: "top-left", x: 40, y: 60 } })
+    assert.strictEqual(Model.serializeDocument(null, [explicit], 1), Model.serializeDocument(null, [plainAt], 1))
+    assert.ok(!Model.serializeDocument(null, [plainAt], 1).includes("anchor"))
+  },
+
+  "the meeting window rule survives a load and save unchanged"() {
+    const rule = { id: "teams-meeting", name: "Teams meeting", enabled: true,
+      match: { mode: "apps", classes: ["teams-for-linux"], title: "Microsoft Teams", titleMode: "exact", initial: true },
+      workspace: { type: "current" }, follow: true, layout: "float", size: null,
+      position: { type: "at", anchor: "bottom-right", x: 30, y: 22 },
+      monitor: null, fullscreen: false, maximize: false, pin: false, opacity: null, noInitialFocus: false }
+    const text = JSON.stringify({ version: 1, revision: 4, rules: [rule] }, null, 2) + "\n"
+    const parsed = Model.parseDocument(text)
+    assert.strictEqual(parsed.fileState, "ok")
+    assert.strictEqual(Model.serializeDocument(parsed.doc, Model.documentRules(parsed), 4), text)
+  },
+
+  "repairRule keeps a valid anchor and resets an invalid one"() {
+    const raw = { id: "a", name: "A", match: { "class": "^a$" }, layout: "float", workspace: { type: "current" } }
+    const kept = plain(Model.repairRule({ ...raw, position: { type: "at", anchor: "bottom-left", x: 1, y: 2 } }, []))
+    assert.deepStrictEqual(kept.fieldErrors, [])
+    assert.deepStrictEqual([kept.rule.workspace, kept.rule.position], [{ type: "current" }, { type: "at", anchor: "bottom-left", x: 1, y: 2 }])
+    const reset = plain(Model.repairRule({ ...raw, position: { type: "at", anchor: "<b>middle</b>", x: 1, y: 2 } }, []))
+    assert.deepStrictEqual(reset.fieldErrors, [{ field: "position", code: "invalid-position" }])
+    assert.deepStrictEqual(reset.rule.position, { type: "none" })
+    assert.strictEqual(status(reset.rule), "ok")
+  },
+
+  "checkDraft puts an invalid anchor on the position field"() {
+    const draft = base({ layout: "float", position: { type: "at", anchor: 5, x: 0, y: 0 } })
+    const check = plain(Model.checkDraft([], -1, draft, null))
+    assert.deepStrictEqual([check.ok, check.status, check.field], [false, "invalid-position", "position"])
+    const fine = plain(Model.checkDraft([], -1, { ...draft, position: { type: "at", anchor: "top-right", x: 0, y: 0 } }, null))
+    assert.deepStrictEqual([fine.ok, fine.status], [true, "ok"])
+  },
+
+  "parseMonitors keeps a valid transform"() {
+    const list = plain(Model.parseMonitors(JSON.stringify([1, 5, 7, 8, -1, 1.5, "1", null].map((transform, id) => ({ ...MONITORS[0], id, transform })))))
+    assert.deepStrictEqual(list.map(m => m.transform), [1, 5, 7, 0, 0, 0, 0, 0])
+    assert.strictEqual(plain(Model.parseMonitors(JSON.stringify(MONITORS)))[0].transform, 0)
+  },
+
+  "capture of the meeting window anchors it to the bottom-right corner"() {
+    const client = win({ class: "teams-for-linux", title: "Microsoft Teams", floating: true, at: [3920, 886], size: [402, 244],
+      monitor: 1, workspace: { id: 3, name: "3" } })
+    const monitors = Model.parseMonitors(JSON.stringify(HYPR_MONITORS))
+    const result = plain(Model.ruleFromWindow(client, monitors, []))
+    assert.deepStrictEqual(result.warnings, [])
+    assert.deepStrictEqual(result.rule.size, [402, 244])
+    assert.deepStrictEqual(result.rule.position, { type: "at", anchor: "bottom-right", x: 30, y: 22 })
+    assert.deepStrictEqual(result.rule.workspace, { type: "monitor-slot", monitor: "desc:Example Display B2", slot: 3 })
+    assert.strictEqual(status(result.rule), "ok")
+    const written = JSON.parse(Model.serializeDocument(null, [result.rule], 1)).rules[0]
+    assert.deepStrictEqual(Object.keys(written.position), ["type", "anchor", "x", "y"])
+    // Through the picker's Qt lists.
+    const picked = plain(Model.ruleFromWindow({ ...client, at: qt(client.at), size: qt(client.size) }, qt(monitors), qt([])))
+    assert.deepStrictEqual(picked, result)
+  },
+
+  "capture measures from the corner nearest the window's center, ties to the top left"() {
+    assert.deepStrictEqual(captured(box([3000, 100])).rule.position, { type: "at", anchor: "top-right", x: 40, y: 100 })
+    assert.deepStrictEqual(captured(box([50, 1200])).rule.position, { type: "at", anchor: "bottom-left", x: 50, y: 40 })
+    assert.deepStrictEqual(captured(box([100, 100])).rule.position, { type: "at", x: 100, y: 100 })
+    // Centered exactly: top left. One pixel further: bottom right.
+    assert.deepStrictEqual(captured(box([1520, 620])).rule.position, { type: "at", x: 1520, y: 620 })
+    assert.deepStrictEqual(captured(box([1521, 621])).rule.position, { type: "at", anchor: "bottom-right", x: 1519, y: 619 })
+    for (const rel of [[3000, 100], [50, 1200], [100, 100], [1521, 621]]) assert.deepStrictEqual(captured(box(rel)).warnings, [])
+  },
+
+  "capture measures on the display's logical size"() {
+    // 2560x1600 at scale 1.6 is 1600x1000.
+    const scaled = captured(win({ floating: true, size: [400, 200], at: [1150, 750], monitor: 0 }), HYPR_MONITORS)
+    assert.deepStrictEqual(scaled.rule.position, { type: "at", anchor: "bottom-right", x: 50, y: 50 })
+    // A quarter turn swaps width and height; a half turn does not.
+    const display = transform => [{ id: 2, name: "DP-3", description: "Example Portrait C3", x: 0, y: 0, width: 2560, height: 1440, scale: 1, transform }]
+    const turned = client => captured(client, Model.parseMonitors(JSON.stringify(display(1))))
+    assert.deepStrictEqual(turned(win({ floating: true, size: [400, 200], at: [100, 2000], monitor: 2 })).rule.position,
+      { type: "at", anchor: "bottom-left", x: 100, y: 360 })
+    assert.deepStrictEqual(captured(win({ floating: true, size: [400, 200], at: [100, 2000], monitor: 2 }), display(3)).rule.position,
+      { type: "at", anchor: "bottom-left", x: 100, y: 360 })
+    assert.deepStrictEqual(captured(win({ floating: true, size: [400, 200], at: [100, 1000], monitor: 2 }), display(2)).rule.position,
+      { type: "at", anchor: "bottom-left", x: 100, y: 240 })
+  },
+
+  "capture clamps an anchored offset past the edge and warns"() {
+    const result = captured(box([3200, 1300]))
+    assert.deepStrictEqual(result.rule.position, { type: "at", anchor: "bottom-right", x: 0, y: 0 })
+    assert.deepStrictEqual(result.warnings, ["capture-position-clamped"])
+    assert.strictEqual(status(result.rule), "ok")
+  },
+
+  "capture falls back to the top left without the display's or the window's size"() {
+    for (const over of [{ width: 0 }, { height: -5 }, { width: "3440" }, { width: undefined, height: undefined }]) {
+      const monitors = [MONITORS[0], { ...MONITORS[1], ...over }]
+      assert.deepStrictEqual(captured(box([3000, 1200]), monitors).rule.position, { type: "at", x: 3000, y: 1200 }, JSON.stringify(over))
+    }
+    const sizeless = Model.parseClients(JSON.stringify([box([3000, 1200], { size: [400, "x"] })]))[0]
+    const result = captured(sizeless)
+    assert.strictEqual(result.rule.size, null)
+    assert.deepStrictEqual(result.rule.position, { type: "at", x: 3000, y: 1200 })
   }
 })
 

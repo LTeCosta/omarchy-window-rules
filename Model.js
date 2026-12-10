@@ -67,9 +67,16 @@ var EDITOR_CODES = ["pattern-syntax"]
 var WARNING_CODES = ["warn-geometry-not-floating", "capture-position-clamped", "capture-workspace-unsupported",
   "warn-pattern-unchecked", "warn-pattern-negative"]
 
-var WORKSPACE_TYPES = ["none", "id", "special", "monitor-slot", "resolver"]
+// "current" opens on the focused display's active workspace and overrides
+// the workspace of every earlier matching rule (README, "Schema v1").
+var WORKSPACE_TYPES = ["none", "current", "id", "special", "monitor-slot", "resolver"]
 var LAYOUTS = ["default", "tile", "float"]
 var POSITION_TYPES = ["none", "center", "at"]
+// The corner an "at" position's x and y are measured from: x from the left
+// or right edge, y from the top or bottom edge. A missing anchor is
+// DEFAULT_ANCHOR, and writtenRule leaves DEFAULT_ANCHOR out.
+var ANCHORS = ["top-left", "top-right", "bottom-left", "bottom-right"]
+var DEFAULT_ANCHOR = "top-left"
 var FLAGS = ["fullscreen", "maximize", "pin", "noInitialFocus"]
 // How a match identifies a window's class (README, "Schema v1"): "apps" lists exact
 // classes, "regex" gives one RE2 pattern. A missing mode is "regex".
@@ -80,11 +87,11 @@ var TITLE_MODES = ["exact", "regex"]
 var RULE_KEYS = ["id", "name", "enabled", "match", "workspace", "follow", "layout", "size",
   "position", "monitor", "fullscreen", "maximize", "pin", "opacity", "noInitialFocus"]
 var MATCH_KEYS = ["mode", "classes", "class", "title", "titleMode", "initial"]
-var WORKSPACE_KEYS = { none: [], id: ["id"], special: ["name"], "monitor-slot": ["monitor", "slot"],
+var WORKSPACE_KEYS = { none: [], current: [], id: ["id"], special: ["name"], "monitor-slot": ["monitor", "slot"],
   resolver: ["resolver", "arg"] }
 var WORKSPACE_ALL_KEYS = ["type", "id", "name", "monitor", "slot", "resolver", "arg"]
-var POSITION_KEYS = { none: [], center: [], at: ["x", "y"] }
-var POSITION_ALL_KEYS = ["type", "x", "y"]
+var POSITION_KEYS = { none: [], center: [], at: ["anchor", "x", "y"] }
+var POSITION_ALL_KEYS = ["type", "anchor", "x", "y"]
 
 var KNOWN_ERRORS = codeSet(FILE_CODES.concat(RULE_CODES, LOADER_CODES, EDITOR_CODES))
 var KNOWN_WARNINGS = codeSet(WARNING_CODES)
@@ -397,9 +404,17 @@ function sizeOk(size) {
     && isInteger(size[0], MIN_SIZE, MAX_GEOMETRY) && isInteger(size[1], MIN_SIZE, MAX_GEOMETRY))
 }
 
+// An anchor, when present, is one of ANCHORS; only an "at" position reads
+// it, and the other types ignore it like their other stray keys.
 function positionOk(p) {
   if (!isObject(p) || !contains(POSITION_TYPES, p.type)) return false
-  return p.type !== "at" || (isInteger(p.x, MIN_POSITION, MAX_GEOMETRY) && isInteger(p.y, MIN_POSITION, MAX_GEOMETRY))
+  return p.type !== "at" || ((p.anchor === undefined || contains(ANCHORS, p.anchor))
+    && isInteger(p.x, MIN_POSITION, MAX_GEOMETRY) && isInteger(p.y, MIN_POSITION, MAX_GEOMETRY))
+}
+
+// The anchor of a position: its own when valid, otherwise DEFAULT_ANCHOR.
+function positionAnchor(position) {
+  return isObject(position) && contains(ANCHORS, position.anchor) ? position.anchor : DEFAULT_ANCHOR
 }
 
 function opacityOk(value) {
@@ -560,8 +575,12 @@ function writtenRule(rule, original) {
   if (isObject(out.match)) out.match = ordered(out.match, MATCH_KEYS, MATCH_KEYS)
   if (isObject(out.workspace))
     out.workspace = ordered(out.workspace, ["type"].concat(WORKSPACE_KEYS[out.workspace.type] || WORKSPACE_ALL_KEYS.slice(1)), WORKSPACE_ALL_KEYS)
-  if (isObject(out.position))
+  if (isObject(out.position)) {
     out.position = ordered(out.position, ["type"].concat(POSITION_KEYS[out.position.type] || POSITION_ALL_KEYS.slice(1)), POSITION_ALL_KEYS)
+    // The default corner is left out, so a file that does not use anchors
+    // is written as before.
+    if (out.position.anchor === DEFAULT_ANCHOR) delete out.position.anchor
+  }
   return out
 }
 
@@ -770,14 +789,41 @@ function capturedWorkspace(client, monitor, warnings) {
   return { type: "id", id: id }
 }
 
+// A monitor's size in logical px as [width, height], or null when unknown:
+// hyprctl gives the mode's physical px, divided here by the scale and
+// swapped for a transform that turns the display a quarter (an odd one).
+function logicalSize(monitor) {
+  if (!isObject(monitor)) return null
+  var width = finiteNumber(monitor.width, 0), height = finiteNumber(monitor.height, 0)
+  var scale = finiteNumber(monitor.scale, 1)
+  if (width <= 0 || height <= 0) return null
+  if (!(scale > 0)) scale = 1
+  var size = [Math.round(width / scale), Math.round(height / scale)]
+  return Number.isSafeInteger(monitor.transform) && monitor.transform % 2 !== 0 ? [size[1], size[0]] : size
+}
+
+// A floating window's position on its monitor, measured from the corner
+// nearest the window's center (ties go to the top and the left), as the
+// distances README "Schema v1" defines for each anchor. Without the
+// monitor's or the window's size it is measured from the top left.
 function capturedPosition(client, monitor, warnings) {
   var at = arrayLike(client.at)
   if (!monitor || at.length !== 2) return { type: "none" }
   var x = Math.round(finiteNumber(at[0], 0) - finiteNumber(monitor.x, 0))
   var y = Math.round(finiteNumber(at[1], 0) - finiteNumber(monitor.y, 0))
+  var area = logicalSize(monitor)
+  var size = arrayLike(client.size)
+  var width = size.length === 2 ? Math.round(finiteNumber(size[0], NaN)) : NaN
+  var height = size.length === 2 ? Math.round(finiteNumber(size[1], NaN)) : NaN
+  var anchored = area !== null && width >= 0 && height >= 0
+  var right = anchored && x + width / 2 > area[0] / 2
+  var bottom = anchored && y + height / 2 > area[1] / 2
+  if (right) x = area[0] - (x + width)
+  if (bottom) y = area[1] - (y + height)
   var cx = clampGeometry(x, 0), cy = clampGeometry(y, 0)
   if (cx !== x || cy !== y) warnings.push("capture-position-clamped")
-  return { type: "at", x: cx, y: cy }
+  var anchor = (bottom ? "bottom" : "top") + "-" + (right ? "right" : "left")
+  return anchor === DEFAULT_ANCHOR ? { type: "at", x: cx, y: cy } : { type: "at", anchor: anchor, x: cx, y: cy }
 }
 
 // An open window (one entry of `hyprctl clients -j` or `activewindow -j`, or
@@ -861,7 +907,9 @@ function monitorEntry(m) {
   var scale = finiteNumber(m.scale, 1)
   return { id: m.id, name: bounded(m.name, MAX_TEXT), description: bounded(m.description, MAX_TEXT),
     x: finiteNumber(m.x, 0), y: finiteNumber(m.y, 0), width: finiteNumber(m.width, 0),
-    height: finiteNumber(m.height, 0), scale: scale > 0 ? scale : 1, focused: m.focused === true }
+    height: finiteNumber(m.height, 0), scale: scale > 0 ? scale : 1,
+    transform: Number.isSafeInteger(m.transform) && m.transform >= 0 && m.transform <= 7 ? m.transform : 0,
+    focused: m.focused === true }
 }
 
 function parseMonitors(text) { return jsonList(text, MAX_MONITORS, monitorEntry) }
@@ -1005,6 +1053,7 @@ function resolverLabel(name, resolvers) {
 // window. `resolvers` (from parseDescribe) supplies resolver labels.
 function targetSummary(rule, resolvers) {
   var w = isObject(rule) && isObject(rule.workspace) ? rule.workspace : { type: "none" }
+  if (w.type === "current") return { key: "target.current", args: [] }
   if (w.type === "id") return { key: "target.workspace", args: [String(w.id)] }
   if (w.type === "special") return { key: "target.special", args: [String(w.name)] }
   if (w.type === "monitor-slot") {
@@ -1016,10 +1065,10 @@ function targetSummary(rule, resolvers) {
 }
 
 // The glyph a list row leads with, by target type: a special workspace, a
-// numbered workspace, a display slot, a resolver, anywhere; an alert for a
-// rule the schema refuses ("invalid").
-var TARGET_GLYPHS = { special: 0xF0328, id: 0xF0570, "monitor-slot": 0xF0379, resolver: 0xF0871, none: 0xF05B2,
-  invalid: 0xF0026 }
+// numbered workspace, a display slot, a resolver, the current workspace,
+// anywhere; an alert for a rule the schema refuses ("invalid").
+var TARGET_GLYPHS = { special: 0xF0328, id: 0xF0570, "monitor-slot": 0xF0379, resolver: 0xF0871, current: 0xF01A4,
+  none: 0xF05B2, invalid: 0xF0026 }
 
 function targetGlyph(type) {
   return String.fromCodePoint(has(TARGET_GLYPHS, type) ? TARGET_GLYPHS[type] : TARGET_GLYPHS.none)
@@ -1034,6 +1083,7 @@ var BADGE_RESOLVER = 24
 // "external slot 3"); the long form is targetSummary.
 function targetBadge(rule) {
   var w = isObject(rule) && isObject(rule.workspace) ? rule.workspace : { type: "none" }
+  if (w.type === "current") return { key: "badge.current", args: [] }
   if (w.type === "id") return { key: "badge.workspace", args: [String(w.id)] }
   if (w.type === "special") return { key: "badge.special", args: [oneLine(w.name, BADGE_RESOLVER)] }
   if (w.type === "monitor-slot") {
@@ -1048,7 +1098,8 @@ function targetBadge(rule) {
 
 // The summary strip over the list (listRows' rows, parseDescribe's loader):
 // rules enabled and applicable, of all; enabled rules whose target depends on
-// the displays (a display slot or a resolver); windows the loader moved since
+// the displays (a display slot or a resolver, not the current workspace,
+// which Hyprland resolves itself); windows the loader moved since
 // Hyprland last reloaded (null without a loader); and the problems the list
 // marks: rows the schema refuses or the loader reported, the loader's errors
 // that name no rule, and a file error.
@@ -1681,6 +1732,7 @@ function repairRule(raw, existingIds) {
 // first display or resolver offered.
 function workspaceFor(type, previous, monitor, resolver) {
   var p = isObject(previous) ? previous : {}
+  if (type === "current") return { type: "current" }
   if (type === "id") return { type: "id", id: isInteger(p.id, MIN_WORKSPACE_ID, MAX_WORKSPACE_ID) ? p.id : MIN_WORKSPACE_ID }
   if (type === "special")
     return { type: "special", name: typeof p.name === "string" && SPECIAL_NAME.test(p.name) ? p.name : "scratchpad" }
