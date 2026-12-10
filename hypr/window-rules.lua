@@ -48,6 +48,7 @@ M.required_fields = {
     "class",
     "floating",
     "focus_history_id",
+    "hidden",
     "mapped",
     "monitor",
     "pid",
@@ -331,6 +332,12 @@ local function build_tag_effects(rule, allow_dynamic)
   return effects
 end
 
+-- How the move helpers dispatch: window.open sends straight to hl.dispatch;
+-- the title-change path passes a send that records failures against a rule.
+local function default_send(action)
+  return _G.hl.dispatch(action)
+end
+
 local function is_on_visible_workspace(window)
   return window ~= nil and window.workspace ~= nil and window.workspace.visible == true
 end
@@ -368,7 +375,8 @@ end
 -- special workspace such as a drop-down console included: focusing a window on
 -- a hidden special workspace would open it. The window's monitor is focused
 -- first, so an open special workspace stays on its own monitor.
-local function capture_focus(moving_address)
+local function capture_focus(moving_address, send)
+  send = send or default_send
   local hl_api = _G.hl
   local prev_win = previous_window(moving_address)
   local prev_mon = hl_api.get_active_monitor and hl_api.get_active_monitor()
@@ -391,16 +399,16 @@ local function capture_focus(moving_address)
       local active_mon = hl_api.get_active_monitor and hl_api.get_active_monitor()
       local cur_mon_name = current_mon_hint or (active_mon and active_mon.name)
       if win.monitor and win.monitor.name and (not cur_mon_name or win.monitor.name ~= cur_mon_name) then
-        hl_api.dispatch(hl_api.dsp.focus({ monitor = win.monitor.name }))
+        send(hl_api.dsp.focus({ monitor = win.monitor.name }))
       end
-      hl_api.dispatch(hl_api.dsp.focus({ window = "address:" .. prev_addr }))
+      send(hl_api.dsp.focus({ window = "address:" .. prev_addr }))
       return
     end
     if prev_mon_name then
-      hl_api.dispatch(hl_api.dsp.focus({ monitor = prev_mon_name }))
+      send(hl_api.dsp.focus({ monitor = prev_mon_name }))
     end
     if prev_ws_id then
-      hl_api.dispatch(hl_api.dsp.focus({ workspace = tostring(prev_ws_id) }))
+      send(hl_api.dsp.focus({ workspace = tostring(prev_ws_id) }))
     end
   end
 
@@ -437,7 +445,8 @@ local function window_size(window)
   return size.x, size.y
 end
 
-local function reapply_position(address, target, position, window)
+local function reapply_position(address, target, position, window, send)
+  send = send or default_send
   if not position or position.type == "none" then
     return
   end
@@ -449,7 +458,7 @@ local function reapply_position(address, target, position, window)
 
   if position.type == "center" then
     if has_callable_path("hl.dsp.window.center") then
-      hl_api.dispatch(hl_api.dsp.window.center({ window = win_sel }))
+      send(hl_api.dsp.window.center({ window = win_sel }))
     end
   elseif position.type == "at" then
     local dest_mon = nil
@@ -487,7 +496,7 @@ local function reapply_position(address, target, position, window)
         y = mon_h - win_h - y
       end
     end
-    hl_api.dispatch(hl_api.dsp.window.move({
+    send(hl_api.dsp.window.move({
       x = ox + x,
       y = oy + y,
       relative = false,
@@ -496,14 +505,15 @@ local function reapply_position(address, target, position, window)
   end
 end
 
-local function move_window_internal(address, target, follow, position, window)
+local function move_window_internal(address, target, follow, position, window, send)
+  send = send or default_send
   local hl_api = _G.hl
   local o_api = _G.o
   local ws_id = target.workspace
   local ws_str = tostring(ws_id)
   local restore_focus, origin_mon_name
   if not follow then
-    restore_focus, origin_mon_name = capture_focus(address)
+    restore_focus, origin_mon_name = capture_focus(address, send)
   end
 
   local existing = hl_api.get_workspace and hl_api.get_workspace(ws_id)
@@ -533,18 +543,18 @@ local function move_window_internal(address, target, follow, position, window)
       end
     else
       if target.monitor then
-        hl_api.dispatch(hl_api.dsp.focus({ monitor = target.monitor }))
+        send(hl_api.dsp.focus({ monitor = target.monitor }))
       end
-      hl_api.dispatch(hl_api.dsp.focus({ workspace = ws_str }))
+      send(hl_api.dsp.focus({ workspace = ws_str }))
     end
   elseif target.monitor and (not existing.monitor or existing.monitor.name ~= target.monitor) then
-    hl_api.dispatch(hl_api.dsp.workspace.move({
+    send(hl_api.dsp.workspace.move({
       workspace = ws_str,
       monitor = target.monitor,
     }))
   end
 
-  hl_api.dispatch(hl_api.dsp.window.move({
+  send(hl_api.dsp.window.move({
     workspace = ws_str,
     follow = follow == true,
     window = "address:" .. address,
@@ -555,9 +565,9 @@ local function move_window_internal(address, target, follow, position, window)
     if dest_prev_ws_id then
       local active_mon = hl_api.get_active_monitor and hl_api.get_active_monitor()
       if not active_mon or active_mon.name ~= dest_mon_name then
-        hl_api.dispatch(hl_api.dsp.focus({ monitor = dest_mon_name }))
+        send(hl_api.dsp.focus({ monitor = dest_mon_name }))
       end
-      hl_api.dispatch(hl_api.dsp.focus({ workspace = tostring(dest_prev_ws_id) }))
+      send(hl_api.dsp.focus({ workspace = tostring(dest_prev_ws_id) }))
       switched_mon = dest_mon_name
     end
     if restore_focus then
@@ -565,7 +575,7 @@ local function move_window_internal(address, target, follow, position, window)
     end
   end
 
-  reapply_position(address, target, position, window)
+  reapply_position(address, target, position, window, send)
 end
 
 -- Returns (has_sibling, sibling_on_target) among windows sharing (pid, class)
@@ -669,34 +679,42 @@ local function static_target(rule)
   return { workspace = ws.id }
 end
 
-local function move_to_static(window, rule, target, position)
-  _G.hl.dispatch(_G.hl.dsp.window.move({
+local function move_to_static(window, rule, target, position, send)
+  send = send or default_send
+  send(_G.hl.dsp.window.move({
     workspace = tostring(target.workspace),
     follow = rule.follow == true,
     window = "address:" .. window.address,
   }))
-  reapply_position(window.address, target, position, window)
+  reapply_position(window.address, target, position, window, send)
   state.counters.moved = state.counters.moved + 1
 end
 
--- The ids of the plugin's rule tags a window carries, whether a rule added
--- them (ending in "*") or the loader did.
-local function rule_tag_ids(window)
+-- The ids in a window's tags "<prefix>:<id>", with or without the "*" that
+-- marks a tag a rule added.
+local function tag_ids(window, prefix)
   local ids = {}
   local tags = window.tags
   if type(tags) == "table" then
     for i = 1, #tags do
       local tag = tags[i]
       if type(tag) == "string" then
-        local id = tag:gsub("%*$", ""):match("^window%-rules:(.+)$")
-        if id then
-          ids[id] = true
+        local clean = tag:gsub("%*$", "")
+        if clean:sub(1, #prefix + 1) == prefix .. ":" and #clean > #prefix + 1 then
+          ids[clean:sub(#prefix + 2)] = true
         end
       end
     end
   end
   return ids
 end
+
+-- A rule's own tag, which Hyprland adds while the rule matches.
+local RULE_TAG = "window-rules"
+-- The loader's mark that it applied a titleChanges rule to a window. It is a
+-- tag of its own, which no rule matches: a rule's tag-matched copy (opacity and
+-- the like) keeps following the rule's own tag, so the title, as at map.
+local APPLIED_TAG = "window-rules-applied"
 
 local function handle_window_open(window)
   -- Hyprland passes an HL.Window userdata, not a table; read its fields only.
@@ -821,22 +839,30 @@ local function on_window_open(window)
   end
 end
 
--- Dispatches one action built by `build` for a rule applied on a title
--- change; a raised error or a failed result is recorded against the rule.
-local function dispatch_for(entry, build)
-  local hl_api = _G.hl
-  local ok, res = pcall(function()
-    return hl_api.dispatch(build(hl_api.dsp.window))
-  end)
+-- A send for the move helpers on the title-change path: a raised error or a
+-- failed result ({ ok = false }) is recorded against the rule, and the
+-- remaining effects still run.
+local function send_for(entry)
+  return function(action)
+    local ok, res = pcall(_G.hl.dispatch, action)
+    if not ok then
+      add_error(entry.rule.id, "handler-failed", tostring(res), entry.index)
+      return nil
+    end
+    if type(res) == "table" and res.ok == false then
+      add_error(entry.rule.id, "handler-failed", tostring(res.error or "dispatch failed"), entry.index)
+    end
+    return res
+  end
+end
+
+-- Runs one effect of a rule applied on a title change; an error it raises
+-- (building an action, reading the window) is recorded against the rule.
+local function step(entry, fn)
+  local ok, err = pcall(fn, send_for(entry))
   if not ok then
-    add_error(entry.rule.id, "handler-failed", tostring(res), entry.index)
-    return false
+    add_error(entry.rule.id, "handler-failed", tostring(err), entry.index)
   end
-  if type(res) == "table" and res.ok == false then
-    add_error(entry.rule.id, "handler-failed", tostring(res.error or "dispatch failed"), entry.index)
-    return false
-  end
-  return true
 end
 
 -- The last entry (highest index) whose rule passes `pred`.
@@ -851,8 +877,9 @@ end
 
 -- Applies the static effects of the titleChanges rules a window has just
 -- started to match, with dispatchers. `entries` are in rule order, so where
--- several set the same effect the last one wins, as at map. Each rule's own
--- tag is added first and marks it applied.
+-- several set the same effect the last one wins, as at map. Each rule is
+-- first marked applied on the window. Every effect runs on its own: one that
+-- fails is recorded against its rule and the others still apply.
 local function apply_title_rules(window, entries)
   local hl_api = _G.hl
   local address = window.address
@@ -862,87 +889,106 @@ local function apply_title_rules(window, entries)
   end
 
   for i = 1, #entries do
-    local id = entries[i].rule.id
-    dispatch_for(entries[i], function(dsp)
-      return dsp.tag({ tag = "+window-rules:" .. id, window = win_sel })
+    local entry = entries[i]
+    step(entry, function(send)
+      send(hl_api.dsp.window.tag({ tag = "+" .. APPLIED_TAG .. ":" .. entry.rule.id, window = win_sel }))
     end)
   end
 
   local layout = last_entry(entries, function(r) return r.layout ~= "default" end)
   if layout then
-    dispatch_for(layout, function(dsp)
-      return dsp.float({ action = layout.rule.layout == "float" and "on" or "off", window = win_sel })
+    step(layout, function(send)
+      send(hl_api.dsp.window.float({ action = layout.rule.layout == "float" and "on" or "off", window = win_sel }))
     end)
   end
 
+  -- At map Hyprland sizes a tiled window only as its pseudo size; resizing a
+  -- tiled window would move its split and its neighbours.
   local size = last_entry(entries, function(r) return r.size ~= nil end)
   if size then
-    dispatch_for(size, function(dsp)
-      return dsp.resize({ x = size.rule.size[1], y = size.rule.size[2], relative = false, window = win_sel })
+    step(size, function(send)
+      if current_window().floating ~= false then
+        send(hl_api.dsp.window.resize({ x = size.rule.size[1], y = size.rule.size[2], relative = false, window = win_sel }))
+      end
     end)
   end
 
   -- The monitor comes before the position, so an anchored position is
-  -- measured on the monitor the window ends up on.
+  -- measured on the monitor the window ends up on. It never takes focus: the
+  -- title can change while the user works in another window.
   local monitor = last_entry(entries, function(r) return r.monitor ~= nil end)
   if monitor then
-    dispatch_for(monitor, function(dsp)
-      return dsp.move({ monitor = monitor.rule.monitor, follow = monitor.rule.follow ~= false, window = win_sel })
+    step(monitor, function(send)
+      send(hl_api.dsp.window.move({ monitor = monitor.rule.monitor, follow = false, window = win_sel }))
     end)
   end
 
   local placed = last_entry(entries, function(r) return r.position.type ~= "none" end)
   local position = placed and placed.rule.position or nil
-  if position then
-    local current = current_window()
-    local mon = current.monitor
-    reapply_position(address, { monitor = mon and mon.name or nil }, position, current)
+  if placed then
+    step(placed, function(send)
+      local current = current_window()
+      local mon = current.monitor
+      reapply_position(address, { monitor = mon and mon.name or nil }, position, current, send)
+    end)
   end
 
   -- Hyprland pins floating windows only.
   local pin = last_entry(entries, function(r) return r.pin end)
-  if pin and current_window().floating ~= false then
-    dispatch_for(pin, function(dsp)
-      return dsp.pin({ action = "on", window = win_sel })
+  if pin then
+    step(pin, function(send)
+      if current_window().floating ~= false then
+        send(hl_api.dsp.window.pin({ action = "on", window = win_sel }))
+      end
     end)
   end
 
   local full = last_entry(entries, function(r) return r.fullscreen or r.maximize end)
   if full then
-    dispatch_for(full, function(dsp)
-      return dsp.fullscreen({
+    step(full, function(send)
+      send(hl_api.dsp.window.fullscreen({
         mode = full.rule.fullscreen and "fullscreen" or "maximized",
         action = "set",
         window = win_sel,
-      })
+      }))
     end)
   end
 
   -- Workspace target, last match first: current stops without a move (it is
   -- already on the active workspace), a static target moves the window, a
   -- dynamic one resolves and falls through to earlier rules when it declines.
+  -- Every moving target is one the editor offers Focus for, so the rule's
+  -- follow applies.
   for i = #entries, 1, -1 do
     local entry = entries[i]
     local rule = entry.rule
-    local target = nil
     if entry.kind == "current" then
       return
-    elseif entry.kind == "static" then
-      target = static_target(rule)
-    elseif entry.kind == "dynamic" then
-      target = resolve_target(rule, entry.index, window)
     end
-    if target then
+    local done = false
+    step(entry, function(send)
+      local target = nil
+      if entry.kind == "static" then
+        target = static_target(rule)
+      elseif entry.kind == "dynamic" then
+        target = resolve_target(rule, entry.index, window)
+      end
+      if not target then
+        return
+      end
+      done = true
       local current = current_window()
       if is_on_target(current, target) then
         return
       end
       if entry.kind == "static" then
-        move_to_static(current, rule, target, position)
+        move_to_static(current, rule, target, position, send)
       else
-        move_window_internal(address, target, rule.follow == true, position, current)
+        move_window_internal(address, target, rule.follow == true, position, current, send)
         state.counters.moved = state.counters.moved + 1
       end
+    end)
+    if done then
       return
     end
   end
@@ -951,12 +997,24 @@ end
 -- window.title runs before Hyprland matches the window's rules against the
 -- new title. Remember the titleChanges rules whose tag it already carries
 -- (they matched at map or before this change and are never applied again)
--- and wait for the window.update_rules that follows the change.
+-- or that the loader already applied (its mark survives a reload), and wait
+-- for the window.update_rules that follows the change.
+--
+-- Hyprland does not match the rules of an unmapped or hidden window (an
+-- inactive member of a group) again on a title change, and showing it later
+-- re-checks only its group and workspace rules
+-- (WindowRuleApplicator::propertiesChanged, Group.cpp in 0.57.2). Such a
+-- title change is skipped: the rule applies at the window's next title
+-- change while it is shown, like its native rule's other effects.
 local function handle_window_title(window)
   if window == nil or type(window.address) ~= "string" or window.address == "" then
     return
   end
-  if window.mapped == false then
+  if window.mapped == false or window.hidden == true then
+    local seen = title_seen[window.address]
+    if seen then
+      seen.pending = false
+    end
     return
   end
   local seen = title_seen[window.address]
@@ -964,10 +1022,11 @@ local function handle_window_title(window)
     seen = { pending = false, handled = {} }
     title_seen[window.address] = seen
   end
-  local carried = rule_tag_ids(window)
+  local carried = tag_ids(window, RULE_TAG)
+  local applied = tag_ids(window, APPLIED_TAG)
   for i = 1, #title_rules do
     local id = title_rules[i].rule.id
-    if carried[id] then
+    if carried[id] or applied[id] then
       seen.handled[id] = true
     end
   end
@@ -985,10 +1044,10 @@ local function handle_window_update_rules(window)
     return
   end
   seen.pending = false
-  if window.mapped == false then
+  if window.mapped == false or window.hidden == true then
     return
   end
-  local carried = rule_tag_ids(window)
+  local carried = tag_ids(window, RULE_TAG)
   local entries = {}
   for i = 1, #title_rules do
     local entry = title_rules[i]

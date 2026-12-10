@@ -2693,7 +2693,7 @@ H.test("titleChanges: the Teams meeting window is placed once when its title cha
   local list = world.dispatches_for("0xt1")
   H.assert_eq(#list, 3)
   H.assert_eq(list[1].kind, "window.tag")
-  H.assert_eq(list[1].arg.tag, "+window-rules:teams-meeting")
+  H.assert_eq(list[1].arg.tag, "+window-rules-applied:teams-meeting")
   H.assert_eq(list[2].kind, "window.float")
   H.assert_eq(list[2].arg.action, "on")
   H.assert_eq(list[3].kind, "window.move")
@@ -2805,7 +2805,7 @@ H.test("titleChanges: rules newly matched together apply in rule order, the last
     "window.float", "window.resize", "window.move", "window.move", "window.pin", "window.fullscreen",
   })
   H.assert_deep_eq({ list[1].arg.tag, list[2].arg.tag, list[3].arg.tag },
-    { "+window-rules:one", "+window-rules:two", "+window-rules:three" })
+    { "+window-rules-applied:one", "+window-rules-applied:two", "+window-rules-applied:three" })
   H.assert_eq(list[4].arg.action, "on", "two's float wins over one's tile")
   H.assert_eq(list[5].arg.x, 800)
   H.assert_eq(list[5].arg.y, 600)
@@ -2971,18 +2971,212 @@ H.test("titleChanges: missing title capabilities are reported and failed dispatc
   H.assert_eq(desc.errors[1].index, 3)
   H.assert_eq(desc.errors[1].code, "handler-failed")
   H.assert_true(desc.errors[1].detail:find("float refused", 1, true) ~= nil)
-  -- A raising handler is caught and recorded as well.
-  _G.hl.get_window = function()
-    error("boom")
+  -- The tag still went out (this window has no known monitor, so no position).
+  local kinds = {}
+  for _, d in ipairs(world.dispatches_for("0xf1")) do
+    kinds[#kinds + 1] = d.kind
   end
-  local win2 = world.open({
-    address = "0xf2", class = "teams-for-linux", title = "Microsoft Teams", floating = false,
-    workspace = { id = 3, name = "3" }, tags = {},
+  H.assert_deep_eq(kinds, { "window.tag", "window.float" })
+
+  -- A handler that raises outside any effect is caught with no rule id.
+  world = title_world()
+  with_temp_rules(doc, function(path)
+    loader.load(path)
+  end)
+  local raising = world.open({
+    address = "0xf3", class = "teams-for-linux", title = "Microsoft Teams", floating = false,
+    workspace = { id = 3, name = "3" },
+    tags = setmetatable({}, { __len = function() error("tags exploded") end }),
   })
-  world.retitle(win2, "Meeting compact view | Y | Microsoft Teams", { "teams-meeting" })
+  subscription_for(world.env, "window.title")(raising)
   desc = decode_describe()
-  H.assert_eq(desc.errors[2].code, "handler-failed")
-  H.assert_eq(desc.errors[2].id, json.null)
+  H.assert_eq(#desc.errors, 1)
+  H.assert_eq(desc.errors[1].code, "handler-failed")
+  H.assert_eq(desc.errors[1].id, json.null)
+end)
+
+H.test("titleChanges: a failing or raising effect is recorded against its rule and the others still apply", function()
+  local mon = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local raise_on_move = false
+  local world = title_world({
+    monitors = { ["DP-1"] = mon },
+    workspaces = { [4] = { id = 4, monitor = mon } },
+    dispatch_result = function(action)
+      if action.kind == "window.move" and action.arg.x ~= nil then
+        if raise_on_move then
+          error("move exploded")
+        end
+        return { ok = false, error = "Window is fullscreen", level = "warning", code = "invalid_state" }
+      end
+      return { ok = true }
+    end,
+  })
+  local function rule(id, extra)
+    local r = { id = id, name = id, match = { class = "^app$", title = "^Go.*", titleChanges = true } }
+    for k, v in pairs(extra) do
+      r[k] = v
+    end
+    return r
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("placed", { layout = "float", position = { type = "at", anchor = "bottom-right", x = 30, y = 22 } }),
+      rule("rest", { pin = true, maximize = true, workspace = { type = "id", id = 4 } }),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+
+  local function run(address)
+    local win = world.open({
+      address = address, class = "app", title = "start", floating = false, monitor = mon,
+      size = { x = 400, y = 300 }, workspace = { id = 1, name = "1" }, tags = {},
+    })
+    world.retitle(win, "Go", { "placed", "rest" })
+    local kinds = {}
+    for _, d in ipairs(world.dispatches_for(address)) do
+      kinds[#kinds + 1] = d.kind .. (d.arg.workspace and ":" .. d.arg.workspace or "")
+    end
+    return kinds
+  end
+  local expected = {
+    "window.tag", "window.tag", "window.float", "window.move", "window.pin", "window.fullscreen",
+    "window.move:4", "window.move",
+  }
+
+  -- A failed result ({ ok = false }): the position move fails; pin, maximize
+  -- and the move to workspace 4 (with its position reapply) still run.
+  H.assert_deep_eq(run("0xe1"), expected)
+  local desc = decode_describe()
+  H.assert_eq(#desc.errors, 2)
+  H.assert_eq(desc.errors[1].id, "placed")
+  H.assert_eq(desc.errors[1].index, 1)
+  H.assert_eq(desc.errors[1].code, "handler-failed")
+  H.assert_true(desc.errors[1].detail:find("Window is fullscreen", 1, true) ~= nil)
+  -- The reapply after the workspace move belongs to the rule that moved it.
+  H.assert_eq(desc.errors[2].id, "rest")
+  H.assert_eq(desc.errors[2].index, 2)
+
+  -- A raised error is recorded the same way, and the rest still runs.
+  raise_on_move = true
+  H.assert_deep_eq(run("0xe2"), expected)
+  desc = decode_describe()
+  H.assert_eq(#desc.errors, 2, "one error per rule and code")
+end)
+
+H.test("titleChanges: size only for floating windows, monitor moves never take focus", function()
+  local mon = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local world = title_world({ monitors = { ["DP-1"] = mon, ["desc:Vendor Model Serial"] = mon } })
+  local function rule(id, title, extra)
+    local r = { id = id, name = id, match = { class = "^app$", title = title, titleChanges = true } }
+    for k, v in pairs(extra) do
+      r[k] = v
+    end
+    return r
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("sized", "^Sized.*", { size = { 800, 600 } }),
+      rule("sized-float", "^Float.*", { size = { 800, 600 }, layout = "float" }),
+      rule("display", "^Display.*", { monitor = "desc:Vendor Model Serial", follow = true }),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  local function open(address, floating)
+    return world.open({
+      address = address, class = "app", title = "start", floating = floating, monitor = mon,
+      size = { x = 400, y = 300 }, workspace = { id = 1, name = "1" }, tags = {},
+    })
+  end
+  local function kinds_of(address)
+    local kinds = {}
+    for _, d in ipairs(world.dispatches_for(address)) do
+      kinds[#kinds + 1] = d.kind
+    end
+    return kinds
+  end
+
+  -- A tiled window keeps its split: no resize, as at map.
+  world.retitle(open("0xs1", false), "Sized", { "sized" })
+  H.assert_deep_eq(kinds_of("0xs1"), { "window.tag" })
+  -- A window that floats on its own, or that the rule floats, is resized.
+  world.retitle(open("0xs2", true), "Sized", { "sized" })
+  H.assert_deep_eq(kinds_of("0xs2"), { "window.tag", "window.resize" })
+  world.retitle(open("0xs3", false), "Float", { "sized-float" })
+  H.assert_deep_eq(kinds_of("0xs3"), { "window.tag", "window.float", "window.resize" })
+
+  world.retitle(open("0xs4", false), "Display", { "display" })
+  local list = world.dispatches_for("0xs4")
+  H.assert_eq(list[2].kind, "window.move")
+  H.assert_eq(list[2].arg.monitor, "desc:Vendor Model Serial")
+  H.assert_eq(list[2].arg.follow, false, "a title-change monitor move never takes focus")
+end)
+
+H.test("titleChanges: the applied mark is its own tag, so tag-matched effects follow the title, across reloads", function()
+  local world = title_world()
+  local doc = {
+    version = 1,
+    rules = setmetatable({
+      {
+        id = "dim", name = "Dim", match = { class = "^app$", title = "^Call.*", titleChanges = true },
+        layout = "float", opacity = 0.8,
+      },
+    }, json.array_mt),
+  }
+  with_temp_rules(doc, function(path)
+    loader.load(path)
+  end)
+  -- The tag-matched copy (opacity included) matches the rule's own tag only.
+  H.assert_eq(#world.env.calls.tag_rules, 1)
+  H.assert_eq(world.env.calls.tag_rules[1].match.tag, "window-rules:dim")
+  H.assert_eq(world.env.calls.tag_rules[1].effects.opacity, "0.8")
+
+  local win = world.open({
+    address = "0xd1", class = "app", title = "start", floating = false,
+    workspace = { id = 1, name = "1" }, tags = {},
+  })
+  world.retitle(win, "Call", { "dim" })
+  H.assert_deep_eq(win.tags, { "window-rules:dim*", "window-rules-applied:dim" })
+  -- When the title stops matching Hyprland drops the rule's own tag, and with
+  -- it the tag-matched opacity; the mark stays.
+  world.retitle(win, "Done", {})
+  H.assert_deep_eq(win.tags, { "window-rules-applied:dim" })
+
+  -- After a reload the mark keeps the rule applied.
+  with_temp_rules(doc, function(path)
+    loader.load(path)
+  end)
+  local before = #world.dispatches_for("0xd1")
+  world.retitle(win, "Call again", { "dim" })
+  H.assert_eq(#world.dispatches_for("0xd1"), before)
+end)
+
+H.test("titleChanges: a title change while the window is hidden leaves nothing pending", function()
+  local world = title_world()
+  with_temp_rules({ version = 1, rules = teams_rules() }, function(path)
+    loader.load(path)
+  end)
+  local win = world.open({
+    address = "0xh1", class = "teams-for-linux", title = "Microsoft Teams", floating = false, hidden = true,
+    workspace = { id = 3, name = "3" }, tags = { "window-rules:teams*" },
+  })
+  -- Hidden (an inactive group member): Hyprland does not re-match its rules,
+  -- so no update_rules follows this title change.
+  world.retitle(win, "Meeting compact view | Z | Microsoft Teams", { "teams" })
+  -- A later unrelated update_rules (focus, pin...) after it is shown must not
+  -- act on that stale title change.
+  win.hidden = false
+  subscription_for(world.env, "window.update_rules")(win)
+  H.assert_eq(#world.dispatches_for("0xh1"), 0)
+
+  -- The next title change while shown applies the rule.
+  world.retitle(win, "Meeting compact view | Z (2) | Microsoft Teams", { "teams", "teams-meeting" })
+  local list = world.dispatches_for("0xh1")
+  H.assert_eq(list[1].arg.tag, "+window-rules-applied:teams-meeting")
+  H.assert_eq(list[2].kind, "window.float")
 end)
 
 H.test("load() again removes every subscription, the title handlers included", function()
