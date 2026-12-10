@@ -29,7 +29,18 @@ local DYNAMIC_CAPABILITIES = {
   "hl.get_active_workspace",
 }
 
+-- Needed on top of the dynamic ones to apply rules with match.titleChanges
+-- when a window's title changes after it opened.
+local TITLE_CAPABILITIES = {
+  "hl.dsp.window.float",
+  "hl.dsp.window.resize",
+  "hl.dsp.window.tag",
+  "hl.dsp.window.pin",
+  "hl.dsp.window.fullscreen",
+}
+
 M.required_api = DYNAMIC_CAPABILITIES
+M.title_api = TITLE_CAPABILITIES
 
 M.required_fields = {
   window = {
@@ -37,6 +48,7 @@ M.required_fields = {
     "class",
     "floating",
     "focus_history_id",
+    "mapped",
     "monitor",
     "pid",
     "size",
@@ -95,8 +107,12 @@ end
 local LOADER_VERSION = read_loader_version()
 
 local resolvers = {}
-local subscription = nil
+local subscriptions = {}
 local rules_by_id = {}
+-- Enabled rules with match.titleChanges, in rule order.
+local title_rules = {}
+-- Per window address: { pending = bool, handled = { [rule id] = true } }.
+local title_seen = {}
 
 local function new_state()
   return {
@@ -164,16 +180,21 @@ local function add_error(id, code, detail, index)
   }
 end
 
-local function remove_subscription()
-  if subscription then
-    local sub = subscription
-    subscription = nil
+local function remove_subscriptions()
+  local list = subscriptions
+  subscriptions = {}
+  for i = 1, #list do
+    local sub = list[i]
     pcall(function()
       if type(sub.remove) == "function" then
         sub:remove()
       end
     end)
   end
+end
+
+local function subscribe(event, handler)
+  subscriptions[#subscriptions + 1] = _G.hl.on(event, handler)
 end
 
 local function has_callable_path(path)
@@ -435,7 +456,7 @@ local function reapply_position(address, target, position, window)
     if target.monitor and hl_api.get_monitor then
       dest_mon = hl_api.get_monitor(target.monitor)
     end
-    if not dest_mon and hl_api.get_workspace then
+    if not dest_mon and target.workspace ~= nil and hl_api.get_workspace then
       local dest_ws = hl_api.get_workspace(target.workspace)
       dest_mon = dest_ws and dest_ws.monitor
     end
@@ -639,6 +660,44 @@ local function is_on_target(window, target)
   return ws.id == target.workspace
 end
 
+-- The static target of an id or special workspace rule.
+local function static_target(rule)
+  local ws = rule.workspace
+  if ws.type == "special" then
+    return { workspace = "special:" .. ws.name, special = true }
+  end
+  return { workspace = ws.id }
+end
+
+local function move_to_static(window, rule, target, position)
+  _G.hl.dispatch(_G.hl.dsp.window.move({
+    workspace = tostring(target.workspace),
+    follow = rule.follow == true,
+    window = "address:" .. window.address,
+  }))
+  reapply_position(window.address, target, position, window)
+  state.counters.moved = state.counters.moved + 1
+end
+
+-- The ids of the plugin's rule tags a window carries, whether a rule added
+-- them (ending in "*") or the loader did.
+local function rule_tag_ids(window)
+  local ids = {}
+  local tags = window.tags
+  if type(tags) == "table" then
+    for i = 1, #tags do
+      local tag = tags[i]
+      if type(tag) == "string" then
+        local id = tag:gsub("%*$", ""):match("^window%-rules:(.+)$")
+        if id then
+          ids[id] = true
+        end
+      end
+    end
+  end
+  return ids
+end
+
 local function handle_window_open(window)
   -- Hyprland passes an HL.Window userdata, not a table; read its fields only.
   if window == nil or type(window.address) ~= "string" or window.address == "" then
@@ -716,14 +775,9 @@ local function handle_window_open(window)
       end
       -- A later dynamic rule declined or failed, and its workspace = "unset"
       -- kept Hyprland from applying this static target: apply it here.
-      local ws = candidate.rule.workspace
       winning_rule = candidate.rule
       winning_kind = "static"
-      if ws.type == "special" then
-        target = { workspace = "special:" .. ws.name, special = true }
-      else
-        target = { workspace = ws.id }
-      end
+      target = static_target(candidate.rule)
       break
     elseif candidate.kind == "dynamic" then
       passed_dynamic = true
@@ -746,13 +800,7 @@ local function handle_window_open(window)
   end
 
   if winning_kind == "static" then
-    _G.hl.dispatch(_G.hl.dsp.window.move({
-      workspace = tostring(target.workspace),
-      follow = winning_rule.follow == true,
-      window = "address:" .. window.address,
-    }))
-    reapply_position(window.address, target, effective_position, window)
-    state.counters.moved = state.counters.moved + 1
+    move_to_static(window, winning_rule, target, effective_position)
     return
   end
 
@@ -770,6 +818,203 @@ local function on_window_open(window)
   local ok, err = pcall(handle_window_open, window)
   if not ok then
     add_error(json.null, "handler-failed", tostring(err))
+  end
+end
+
+-- Dispatches one action built by `build` for a rule applied on a title
+-- change; a raised error or a failed result is recorded against the rule.
+local function dispatch_for(entry, build)
+  local hl_api = _G.hl
+  local ok, res = pcall(function()
+    return hl_api.dispatch(build(hl_api.dsp.window))
+  end)
+  if not ok then
+    add_error(entry.rule.id, "handler-failed", tostring(res), entry.index)
+    return false
+  end
+  if type(res) == "table" and res.ok == false then
+    add_error(entry.rule.id, "handler-failed", tostring(res.error or "dispatch failed"), entry.index)
+    return false
+  end
+  return true
+end
+
+-- The last entry (highest index) whose rule passes `pred`.
+local function last_entry(entries, pred)
+  for i = #entries, 1, -1 do
+    if pred(entries[i].rule) then
+      return entries[i]
+    end
+  end
+  return nil
+end
+
+-- Applies the static effects of the titleChanges rules a window has just
+-- started to match, with dispatchers. `entries` are in rule order, so where
+-- several set the same effect the last one wins, as at map. Each rule's own
+-- tag is added first and marks it applied.
+local function apply_title_rules(window, entries)
+  local hl_api = _G.hl
+  local address = window.address
+  local win_sel = "address:" .. address
+  local function current_window()
+    return (hl_api.get_window and hl_api.get_window(win_sel)) or window
+  end
+
+  for i = 1, #entries do
+    local id = entries[i].rule.id
+    dispatch_for(entries[i], function(dsp)
+      return dsp.tag({ tag = "+window-rules:" .. id, window = win_sel })
+    end)
+  end
+
+  local layout = last_entry(entries, function(r) return r.layout ~= "default" end)
+  if layout then
+    dispatch_for(layout, function(dsp)
+      return dsp.float({ action = layout.rule.layout == "float" and "on" or "off", window = win_sel })
+    end)
+  end
+
+  local size = last_entry(entries, function(r) return r.size ~= nil end)
+  if size then
+    dispatch_for(size, function(dsp)
+      return dsp.resize({ x = size.rule.size[1], y = size.rule.size[2], relative = false, window = win_sel })
+    end)
+  end
+
+  -- The monitor comes before the position, so an anchored position is
+  -- measured on the monitor the window ends up on.
+  local monitor = last_entry(entries, function(r) return r.monitor ~= nil end)
+  if monitor then
+    dispatch_for(monitor, function(dsp)
+      return dsp.move({ monitor = monitor.rule.monitor, follow = monitor.rule.follow ~= false, window = win_sel })
+    end)
+  end
+
+  local placed = last_entry(entries, function(r) return r.position.type ~= "none" end)
+  local position = placed and placed.rule.position or nil
+  if position then
+    local current = current_window()
+    local mon = current.monitor
+    reapply_position(address, { monitor = mon and mon.name or nil }, position, current)
+  end
+
+  -- Hyprland pins floating windows only.
+  local pin = last_entry(entries, function(r) return r.pin end)
+  if pin and current_window().floating ~= false then
+    dispatch_for(pin, function(dsp)
+      return dsp.pin({ action = "on", window = win_sel })
+    end)
+  end
+
+  local full = last_entry(entries, function(r) return r.fullscreen or r.maximize end)
+  if full then
+    dispatch_for(full, function(dsp)
+      return dsp.fullscreen({
+        mode = full.rule.fullscreen and "fullscreen" or "maximized",
+        action = "set",
+        window = win_sel,
+      })
+    end)
+  end
+
+  -- Workspace target, last match first: current stops without a move (it is
+  -- already on the active workspace), a static target moves the window, a
+  -- dynamic one resolves and falls through to earlier rules when it declines.
+  for i = #entries, 1, -1 do
+    local entry = entries[i]
+    local rule = entry.rule
+    local target = nil
+    if entry.kind == "current" then
+      return
+    elseif entry.kind == "static" then
+      target = static_target(rule)
+    elseif entry.kind == "dynamic" then
+      target = resolve_target(rule, entry.index, window)
+    end
+    if target then
+      local current = current_window()
+      if is_on_target(current, target) then
+        return
+      end
+      if entry.kind == "static" then
+        move_to_static(current, rule, target, position)
+      else
+        move_window_internal(address, target, rule.follow == true, position, current)
+        state.counters.moved = state.counters.moved + 1
+      end
+      return
+    end
+  end
+end
+
+-- window.title runs before Hyprland matches the window's rules against the
+-- new title. Remember the titleChanges rules whose tag it already carries
+-- (they matched at map or before this change and are never applied again)
+-- and wait for the window.update_rules that follows the change.
+local function handle_window_title(window)
+  if window == nil or type(window.address) ~= "string" or window.address == "" then
+    return
+  end
+  if window.mapped == false then
+    return
+  end
+  local seen = title_seen[window.address]
+  if not seen then
+    seen = { pending = false, handled = {} }
+    title_seen[window.address] = seen
+  end
+  local carried = rule_tag_ids(window)
+  for i = 1, #title_rules do
+    local id = title_rules[i].rule.id
+    if carried[id] then
+      seen.handled[id] = true
+    end
+  end
+  seen.pending = true
+end
+
+-- After a title change Hyprland has tagged the window with every rule whose
+-- class and title now match: apply the titleChanges rules that are new.
+local function handle_window_update_rules(window)
+  if window == nil or type(window.address) ~= "string" or window.address == "" then
+    return
+  end
+  local seen = title_seen[window.address]
+  if not seen or not seen.pending then
+    return
+  end
+  seen.pending = false
+  if window.mapped == false then
+    return
+  end
+  local carried = rule_tag_ids(window)
+  local entries = {}
+  for i = 1, #title_rules do
+    local entry = title_rules[i]
+    local id = entry.rule.id
+    if carried[id] and not seen.handled[id] then
+      seen.handled[id] = true
+      entries[#entries + 1] = entry
+    end
+  end
+  if #entries > 0 then
+    apply_title_rules(window, entries)
+  end
+end
+
+local function handle_window_close(window)
+  if window ~= nil and type(window.address) == "string" then
+    title_seen[window.address] = nil
+  end
+end
+
+local function guarded(handler)
+  return function(window)
+    local ok, err = pcall(handler, window)
+    if not ok then
+      add_error(json.null, "handler-failed", tostring(err))
+    end
   end
 end
 
@@ -832,8 +1077,10 @@ local function read_and_validate_file(file_path)
 end
 
 local function load_impl(path)
-  remove_subscription()
+  remove_subscriptions()
   rules_by_id = {}
+  title_rules = {}
+  title_seen = {}
   state = new_state()
 
   local rules_path = (type(path) == "string" and path ~= "") and path or default_rules_path()
@@ -907,6 +1154,9 @@ local function load_impl(path)
           else
             rules_by_id[rule.id] = { index = i, kind = "none", rule = rule }
           end
+          if rule.match.titleChanges then
+            title_rules[#title_rules + 1] = rules_by_id[rule.id]
+          end
         end
       end
     end
@@ -921,7 +1171,21 @@ local function load_impl(path)
   end
 
   if has_dynamic and state.dynamic_count > 0 then
-    subscription = _G.hl.on("window.open", on_window_open)
+    subscribe("window.open", on_window_open)
+  end
+
+  -- Rules with titleChanges stay registered natively (they apply when the
+  -- title already matches at map); applying them on a later title change
+  -- needs the title capabilities as well as the dynamic ones.
+  if #title_rules > 0 and has_dynamic then
+    local has_title, missing_title = check_capabilities(TITLE_CAPABILITIES)
+    if not has_title then
+      add_error(json.null, "capability-missing", "missing capability: " .. missing_title)
+    else
+      subscribe("window.title", guarded(handle_window_title))
+      subscribe("window.update_rules", guarded(handle_window_update_rules))
+      subscribe("window.close", guarded(handle_window_close))
+    end
   end
 
   return true

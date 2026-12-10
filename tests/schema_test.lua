@@ -362,6 +362,19 @@ H.test("current workspace and anchored positions normalize; a missing anchor is 
   H.assert_eq(schema.DEFAULT_ANCHOR, "top-left")
 end)
 
+H.test("match.titleChanges normalizes to a boolean and is not a Hyprland match key", function()
+  local res = schema.validate_document({
+    version = 1,
+    rules = setmetatable({
+      { id = "off", name = "Off", match = { class = "^a$" } },
+      { id = "on", name = "On", match = { mode = "apps", classes = { "a" }, title = "^Go.*", titleChanges = true } },
+    }, json.array_mt),
+  })
+  H.assert_eq(res.rules[1].rule.match.titleChanges, false)
+  H.assert_eq(res.rules[2].rule.match.titleChanges, true)
+  H.assert_deep_eq(schema.compile_match(res.rules[2].rule.match), { class = "^(a)$", title = "^Go.*" })
+end)
+
 H.test("revision upper bound matches JS MAX_SAFE_INTEGER (2^53 - 1)", function()
   H.assert_eq(schema.limits.MAX_REVISION, 9007199254740991)
 

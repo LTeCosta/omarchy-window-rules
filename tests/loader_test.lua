@@ -108,6 +108,9 @@ local function make_env(opts)
       if opts.on_dispatch then
         opts.on_dispatch(action)
       end
+      if opts.dispatch_result then
+        return opts.dispatch_result(action)
+      end
     end,
     get_monitor = function(sel)
       return monitors_by_key[sel]
@@ -139,6 +142,11 @@ local function make_env(opts)
       window = {
         move = record_dsp("window.move"),
         center = record_dsp("window.center"),
+        float = record_dsp("window.float"),
+        resize = record_dsp("window.resize"),
+        tag = record_dsp("window.tag"),
+        pin = record_dsp("window.pin"),
+        fullscreen = record_dsp("window.fullscreen"),
       },
     },
   }
@@ -2532,6 +2540,464 @@ H.test("a static target that a declining dynamic rule unset reapplies an anchore
   -- 2560x1600 at scale 1.6 is 1600x1000 logical.
   H.assert_eq(env.calls.dispatches[2].arg.x, 1600 - 402 - 30)
   H.assert_eq(env.calls.dispatches[2].arg.y, 1000 - 244 - 22)
+end)
+
+-- titleChanges: a small model of how Hyprland 0.57.2 reports a title change.
+-- window.title fires first, then Hyprland drops the window's rule tags
+-- (`*`) and re-adds those of the rules that match the new title, then
+-- window.update_rules fires. Tags the loader dispatches have no `*` and stay.
+
+local function subscription_for(env, event)
+  for i = 1, #env.calls.subscriptions do
+    local sub = env.calls.subscriptions[i]
+    if sub.event == event and not sub.removed then
+      return sub.cb
+    end
+  end
+  return nil
+end
+
+-- A title-change world: windows live in `windows` (by address) and the tag,
+-- float and position dispatchers update them as Hyprland would.
+local function title_world(opts)
+  opts = opts or {}
+  local windows = {}
+  local env
+  env = make_env({
+    monitors = opts.monitors or {},
+    workspaces = opts.workspaces or {},
+    windows_by_addr = windows,
+    dispatch_result = opts.dispatch_result,
+    on_dispatch = function(action)
+      local sel = action.arg and action.arg.window
+      local win = type(sel) == "string" and windows[sel:match("^address:(.+)$") or ""] or nil
+      if not win then
+        return
+      end
+      if action.kind == "window.tag" then
+        local tag = action.arg.tag:gsub("^%+", "")
+        win.tags[#win.tags + 1] = tag
+        -- Hyprland re-evaluates the rules after a tag change.
+        local cb = subscription_for(env, "window.update_rules")
+        if cb then
+          cb(win)
+        end
+      elseif action.kind == "window.float" then
+        win.floating = action.arg.action == "on"
+      elseif action.kind == "window.move" and action.arg.x ~= nil then
+        win.at = { x = action.arg.x, y = action.arg.y }
+      elseif action.kind == "window.move" and action.arg.workspace ~= nil then
+        win.workspace = { id = tonumber(action.arg.workspace), name = action.arg.workspace }
+      end
+    end,
+  })
+  local world = { env = env, windows = windows }
+
+  function world.open(win)
+    win.mapped = win.mapped ~= false
+    win.tags = win.tags or {}
+    windows[win.address] = win
+    return win
+  end
+
+  -- Retitles `win`; `matching` lists the rule ids whose rules match after
+  -- the change (Hyprland's own RE2 matching, given by the test).
+  function world.retitle(win, title, matching)
+    win.title = title
+    local title_cb = subscription_for(env, "window.title")
+    if title_cb then
+      title_cb(win)
+    end
+    local kept = {}
+    for i = 1, #win.tags do
+      if not win.tags[i]:find("%*$") then
+        kept[#kept + 1] = win.tags[i]
+      end
+    end
+    for i = 1, #(matching or {}) do
+      kept[#kept + 1] = "window-rules:" .. matching[i] .. "*"
+    end
+    win.tags = kept
+    local rules_cb = subscription_for(env, "window.update_rules")
+    if rules_cb and win.mapped then
+      rules_cb(win)
+    end
+  end
+
+  function world.dispatches_for(address)
+    local list = {}
+    for i = 1, #env.calls.dispatches do
+      local d = env.calls.dispatches[i]
+      if d.arg and d.arg.window == "address:" .. address then
+        list[#list + 1] = d
+      end
+    end
+    return list
+  end
+
+  return world
+end
+
+local function teams_rules()
+  return setmetatable({
+    {
+      id = "teams", name = "Teams",
+      match = { mode = "apps", classes = { "teams-for-linux" } },
+      workspace = { type = "id", id = 1 },
+    },
+    {
+      id = "teams-secondary", name = "Teams secondary",
+      match = { mode = "apps", classes = { "teams-for-linux" }, title = "Microsoft Teams", titleMode = "exact", initial = true },
+      workspace = { type = "current" },
+    },
+    {
+      id = "teams-meeting", name = "Teams meeting",
+      match = { mode = "apps", classes = { "teams-for-linux" }, title = "^Meeting compact view.*", titleChanges = true },
+      workspace = { type = "current" }, layout = "float",
+      position = { type = "at", anchor = "bottom-right", x = 30, y = 22 },
+    },
+  }, json.array_mt)
+end
+
+H.test("titleChanges: the Teams meeting window is placed once when its title changes", function()
+  local wide = { name = "DP-2", x = 1600, y = 0, width = 3440, height = 1440, scale = 1.25, transform = 0 }
+  local world = title_world({ monitors = { ["DP-2"] = wide } })
+  local env = world.env
+  with_temp_rules({ version = 1, rules = teams_rules() }, function(path)
+    H.assert_true(loader.load(path))
+  end)
+
+  -- Registered natively as usual, with its title condition on the current title.
+  H.assert_eq(#env.calls.window_rules, 3)
+  H.assert_eq(env.calls.window_rules[3].match.title, "^Meeting compact view.*")
+  H.assert_nil(env.calls.window_rules[3].match.initial_title)
+  H.assert_nil(env.calls.window_rules[3].effects.titleChanges)
+  H.assert_eq(env.calls.window_rules[3].effects.workspace, "unset")
+  H.assert_true(subscription_for(env, "window.title") ~= nil)
+  H.assert_true(subscription_for(env, "window.update_rules") ~= nil)
+  H.assert_true(subscription_for(env, "window.close") ~= nil)
+  H.assert_nil(subscription_for(env, "window.open"), "no dynamic target, no window.open handler")
+  local desc = decode_describe()
+  H.assert_eq(desc.dynamic, 0, "titleChanges is not dynamic")
+  H.assert_eq(#desc.errors, 0)
+
+  -- It maps as "Microsoft Teams": teams and teams-secondary matched at map
+  -- (Hyprland left it on the active workspace 3), the meeting rule did not.
+  local win = world.open({
+    address = "0xt1", class = "teams-for-linux", title = "Microsoft Teams", initial_title = "Microsoft Teams",
+    pid = 900, floating = false, size = { x = 402, y = 244 }, monitor = wide,
+    workspace = { id = 3, name = "3" }, tags = { "window-rules:teams*", "window-rules:teams-secondary*" },
+  })
+
+  world.retitle(win, "Meeting compact view | Standup | Microsoft Teams", { "teams", "teams-secondary", "teams-meeting" })
+  local list = world.dispatches_for("0xt1")
+  H.assert_eq(#list, 3)
+  H.assert_eq(list[1].kind, "window.tag")
+  H.assert_eq(list[1].arg.tag, "+window-rules:teams-meeting")
+  H.assert_eq(list[2].kind, "window.float")
+  H.assert_eq(list[2].arg.action, "on")
+  H.assert_eq(list[3].kind, "window.move")
+  H.assert_eq(list[3].arg.x, 1600 + 2752 - 402 - 30)
+  H.assert_eq(list[3].arg.y, 0 + 1152 - 244 - 22)
+  H.assert_eq(list[3].arg.relative, false)
+
+  -- Later title changes, the meeting rule matching or not, apply nothing.
+  world.retitle(win, "Meeting compact view | Standup (2) | Microsoft Teams", { "teams", "teams-secondary", "teams-meeting" })
+  world.retitle(win, "Microsoft Teams", { "teams", "teams-secondary" })
+  world.retitle(win, "Meeting compact view | Standup | Microsoft Teams", { "teams", "teams-secondary", "teams-meeting" })
+  H.assert_eq(#world.dispatches_for("0xt1"), 3, "applied exactly once")
+
+  H.assert_eq(win.floating, true)
+  H.assert_deep_eq(win.at, { x = 3920, y = 886 })
+  H.assert_deep_eq(win.workspace, { id = 3, name = "3" }, "stays on its current workspace")
+  H.assert_eq(#decode_describe().errors, 0)
+
+  -- The main window never matches the meeting rule and is left alone.
+  local main = world.open({
+    address = "0xt0", class = "teams-for-linux", title = "Chat | Microsoft Teams", initial_title = "Microsoft Teams",
+    pid = 900, floating = false, workspace = { id = 1, name = "1" }, tags = { "window-rules:teams*" },
+  })
+  world.retitle(main, "Calendar | Microsoft Teams", { "teams" })
+  H.assert_eq(#world.dispatches_for("0xt0"), 0)
+
+  -- Closing forgets the window: a new window that reuses the address is new.
+  subscription_for(env, "window.close")(win)
+  local again = world.open({
+    address = "0xt1", class = "teams-for-linux", title = "Microsoft Teams", initial_title = "Microsoft Teams",
+    pid = 900, floating = false, size = { x = 402, y = 244 }, monitor = wide,
+    workspace = { id = 3, name = "3" }, tags = { "window-rules:teams*", "window-rules:teams-secondary*" },
+  })
+  world.retitle(again, "Meeting compact view | Retro | Microsoft Teams", { "teams", "teams-secondary", "teams-meeting" })
+  H.assert_eq(#world.dispatches_for("0xt1"), 6)
+end)
+
+H.test("titleChanges: a rule that already matched at map or before the change is never applied", function()
+  local world = title_world()
+  with_temp_rules({ version = 1, rules = teams_rules() }, function(path)
+    loader.load(path)
+  end)
+
+  -- Mapped with the meeting title already: Hyprland applied it at map.
+  local win = world.open({
+    address = "0xm1", class = "teams-for-linux", title = "Meeting compact view | A", floating = true,
+    workspace = { id = 2, name = "2" }, tags = { "window-rules:teams*", "window-rules:teams-meeting*" },
+  })
+  world.retitle(win, "Meeting compact view | B", { "teams", "teams-meeting" })
+  world.retitle(win, "Something else", { "teams" })
+  world.retitle(win, "Meeting compact view | C", { "teams", "teams-meeting" })
+  H.assert_eq(#world.dispatches_for("0xm1"), 0)
+
+  -- Without a title change first, a rule update applies nothing.
+  local other = world.open({
+    address = "0xm2", class = "teams-for-linux", title = "x", floating = false,
+    workspace = { id = 2, name = "2" }, tags = { "window-rules:teams*", "window-rules:teams-meeting*" },
+  })
+  subscription_for(world.env, "window.update_rules")(other)
+  H.assert_eq(#world.dispatches_for("0xm2"), 0)
+
+  -- A title change before the window maps is not acted on.
+  local unmapped = world.open({
+    address = "0xm3", class = "teams-for-linux", title = "x", mapped = false, floating = false,
+    workspace = { id = 2, name = "2" }, tags = {},
+  })
+  world.retitle(unmapped, "Meeting compact view | D", { "teams-meeting" })
+  unmapped.mapped = true
+  subscription_for(world.env, "window.update_rules")(unmapped)
+  H.assert_eq(#world.dispatches_for("0xm3"), 0)
+end)
+
+H.test("titleChanges: rules newly matched together apply in rule order, the last match winning", function()
+  local mon = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+  local world = title_world({ monitors = { ["DP-1"] = mon, ["desc:Vendor Model Serial"] = mon } })
+  local function rule(id, extra)
+    local r = { id = id, name = id, match = { class = "^app$", title = "^Go.*", titleChanges = true } }
+    for k, v in pairs(extra) do
+      r[k] = v
+    end
+    return r
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("one", {
+        workspace = { type = "id", id = 4 }, follow = false, layout = "tile", size = { 800, 600 },
+        position = { type = "center" }, pin = true, maximize = true, monitor = "desc:Vendor Model Serial",
+      }),
+      rule("two", { layout = "float", position = { type = "at", x = 10, y = 20 } }),
+      rule("three", { workspace = { type = "current" }, fullscreen = true }),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+
+  local win = world.open({
+    address = "0xo1", class = "app", title = "start", floating = false, monitor = mon,
+    size = { x = 800, y = 600 }, workspace = { id = 1, name = "1" }, tags = {},
+  })
+  world.retitle(win, "Go now", { "one", "two", "three" })
+  local list = world.dispatches_for("0xo1")
+  local kinds = {}
+  for i = 1, #list do
+    kinds[i] = list[i].kind
+  end
+  H.assert_deep_eq(kinds, {
+    "window.tag", "window.tag", "window.tag",
+    "window.float", "window.resize", "window.move", "window.move", "window.pin", "window.fullscreen",
+  })
+  H.assert_deep_eq({ list[1].arg.tag, list[2].arg.tag, list[3].arg.tag },
+    { "+window-rules:one", "+window-rules:two", "+window-rules:three" })
+  H.assert_eq(list[4].arg.action, "on", "two's float wins over one's tile")
+  H.assert_eq(list[5].arg.x, 800)
+  H.assert_eq(list[5].arg.y, 600)
+  H.assert_eq(list[5].arg.relative, false)
+  H.assert_eq(list[6].arg.monitor, "desc:Vendor Model Serial")
+  H.assert_eq(list[6].arg.follow, false)
+  H.assert_eq(list[7].arg.x, 10, "two's position wins over one's center")
+  H.assert_eq(list[7].arg.y, 20)
+  H.assert_eq(list[8].arg.action, "on")
+  H.assert_eq(list[9].arg.mode, "fullscreen", "three's fullscreen wins over one's maximize")
+  H.assert_eq(list[9].arg.action, "set")
+  -- three's current target stops the walk: no move to workspace 4.
+  H.assert_eq(win.workspace.id, 1)
+end)
+
+H.test("titleChanges: workspace targets move the window like window.open, honouring follow", function()
+  local mon = { name = "DP-1", block = 1, x = 1920, y = 0, width = 2560, height = 1440, scale = 1, transform = 0 }
+  local world = title_world({
+    monitors = { ["DP-1"] = mon, ["desc:Vendor Model Serial"] = mon },
+    workspaces = { [4] = { id = 4, monitor = mon }, [12] = { id = 12, monitor = mon } },
+  })
+  local answer = nil
+  H.assert_true(loader.register_resolver("title-maybe", { resolve = function() return answer end }))
+  local function rule(id, title, extra)
+    local r = { id = id, name = id, match = { class = "^app$", title = title, titleChanges = true } }
+    for k, v in pairs(extra) do
+      r[k] = v
+    end
+    return r
+  end
+  with_temp_rules({
+    version = 1,
+    rules = setmetatable({
+      rule("home", "^Home.*", { workspace = { type = "id", id = 4 }, follow = false, layout = "float",
+        position = { type = "at", anchor = "top-right", x = 5, y = 6 } }),
+      rule("pad", "^Pad.*", { workspace = { type = "special", name = "scratchpad" } }),
+      rule("slot", "^Slot.*", { workspace = { type = "monitor-slot", monitor = "desc:Vendor Model Serial", slot = 2 } }),
+      rule("ext", "^Ext.*", { workspace = { type = "resolver", resolver = "title-maybe", arg = 1 } }),
+      rule("stay", "^Stay.*", { workspace = { type = "none" }, layout = "float" }),
+    }, json.array_mt),
+  }, function(path)
+    loader.load(path)
+  end)
+  H.assert_eq(decode_describe().dynamic, 2)
+  local n = 0
+  local function open()
+    n = n + 1
+    return world.open({
+      address = "0xw" .. n, class = "app", title = "start", pid = 700 + n, floating = false, monitor = mon,
+      size = { x = 400, y = 300 }, workspace = { id = 1, name = "1" }, tags = {},
+    })
+  end
+  local function moves_of(address)
+    local list = world.dispatches_for(address)
+    local out = {}
+    for i = 1, #list do
+      if list[i].kind == "window.move" and list[i].arg.workspace then
+        out[#out + 1] = list[i].arg
+      end
+    end
+    return out
+  end
+
+  local a = open()
+  world.retitle(a, "Home", { "home" })
+  local moves = moves_of(a.address)
+  H.assert_eq(#moves, 1)
+  H.assert_eq(moves[1].workspace, "4")
+  H.assert_eq(moves[1].follow, false)
+  -- The anchored position is placed before the move and again on the destination.
+  local list = world.dispatches_for(a.address)
+  local last = list[#list]
+  H.assert_eq(last.kind, "window.move")
+  H.assert_eq(last.arg.x, 1920 + 2560 - 400 - 5)
+  H.assert_eq(last.arg.y, 6)
+
+  local b = open()
+  world.retitle(b, "Pad", { "pad" })
+  moves = moves_of(b.address)
+  H.assert_eq(#moves, 1)
+  H.assert_eq(moves[1].workspace, "special:scratchpad")
+  H.assert_eq(moves[1].follow, true)
+
+  local c = open()
+  world.retitle(c, "Slot", { "slot" })
+  moves = moves_of(c.address)
+  H.assert_eq(#moves, 1)
+  H.assert_eq(moves[1].workspace, "12")
+
+  -- A declining resolver falls through to nothing: the window stays.
+  local d = open()
+  world.retitle(d, "Ext", { "ext" })
+  H.assert_eq(#moves_of(d.address), 0)
+  answer = { workspace = 9 }
+  local e = open()
+  world.retitle(e, "Ext", { "ext" })
+  moves = moves_of(e.address)
+  H.assert_eq(#moves, 1)
+  H.assert_eq(moves[1].workspace, "9")
+
+  local f = open()
+  world.retitle(f, "Stay", { "stay" })
+  H.assert_eq(#moves_of(f.address), 0)
+  H.assert_eq(f.floating, true)
+  H.assert_eq(#decode_describe().errors, 0)
+end)
+
+H.test("titleChanges: missing title capabilities are reported and failed dispatches recorded", function()
+  local doc = { version = 1, rules = teams_rules() }
+
+  for i = 1, #loader.title_api do
+    local req = loader.title_api[i]
+    local world = title_world()
+    local seg = req:match("([%w_]+)$")
+    _G.hl.dsp.window[seg] = nil
+    with_temp_rules(doc, function(path)
+      H.assert_true(loader.load(path))
+    end)
+    H.assert_eq(#world.env.calls.window_rules, 3, "rules still register natively")
+    H.assert_nil(subscription_for(world.env, "window.title"))
+    local desc = decode_describe()
+    H.assert_eq(#desc.errors, 1)
+    H.assert_eq(desc.errors[1].code, "capability-missing")
+    H.assert_true(desc.errors[1].detail:find(req, 1, true) ~= nil, "detail must name " .. req)
+  end
+
+  -- Without the dynamic capabilities there is no title handling either.
+  local world = title_world()
+  _G.o.workspaces.focus = nil
+  with_temp_rules(doc, function(path)
+    loader.load(path)
+  end)
+  H.assert_nil(subscription_for(world.env, "window.title"))
+  H.assert_eq(#decode_describe().errors, 1)
+
+  -- No titleChanges rule, no title handler.
+  world = title_world()
+  with_temp_rules({ version = 1, rules = setmetatable({ teams_rules()[1] }, json.array_mt) }, function(path)
+    loader.load(path)
+  end)
+  H.assert_eq(#world.env.calls.subscriptions, 0)
+
+  -- A dispatcher that fails is recorded against the rule; the others still run.
+  world = title_world({
+    dispatch_result = function(action)
+      if action.kind == "window.float" then
+        return { ok = false, error = "float refused", level = "error", code = "invalid_state" }
+      end
+      return { ok = true }
+    end,
+  })
+  with_temp_rules(doc, function(path)
+    loader.load(path)
+  end)
+  local win = world.open({
+    address = "0xf1", class = "teams-for-linux", title = "Microsoft Teams", floating = false,
+    workspace = { id = 3, name = "3" }, tags = { "window-rules:teams*" },
+  })
+  world.retitle(win, "Meeting compact view | X | Microsoft Teams", { "teams", "teams-meeting" })
+  local desc = decode_describe()
+  H.assert_eq(#desc.errors, 1)
+  H.assert_eq(desc.errors[1].id, "teams-meeting")
+  H.assert_eq(desc.errors[1].index, 3)
+  H.assert_eq(desc.errors[1].code, "handler-failed")
+  H.assert_true(desc.errors[1].detail:find("float refused", 1, true) ~= nil)
+  -- A raising handler is caught and recorded as well.
+  _G.hl.get_window = function()
+    error("boom")
+  end
+  local win2 = world.open({
+    address = "0xf2", class = "teams-for-linux", title = "Microsoft Teams", floating = false,
+    workspace = { id = 3, name = "3" }, tags = {},
+  })
+  world.retitle(win2, "Meeting compact view | Y | Microsoft Teams", { "teams-meeting" })
+  desc = decode_describe()
+  H.assert_eq(desc.errors[2].code, "handler-failed")
+  H.assert_eq(desc.errors[2].id, json.null)
+end)
+
+H.test("load() again removes every subscription, the title handlers included", function()
+  local world = title_world()
+  with_temp_rules({ version = 1, rules = teams_rules() }, function(path)
+    loader.load(path)
+    H.assert_eq(#world.env.calls.subscriptions, 3)
+    loader.load(path)
+  end)
+  local subs = world.env.calls.subscriptions
+  H.assert_eq(#subs, 6)
+  for i = 1, 3 do
+    H.assert_true(subs[i].removed)
+    H.assert_false(subs[i + 3].removed)
+  end
 end)
 
 H.finish("loader_test")

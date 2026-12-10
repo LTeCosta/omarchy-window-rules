@@ -358,6 +358,17 @@ local function validate_match(raw_match)
     return nil, flag_err
   end
 
+  -- titleChanges (also apply the rule when a window's title starts to match
+  -- after it opened) needs a title condition on the current title.
+  local title_changes
+  title_changes, flag_err = validate_flag(raw_match.titleChanges, false)
+  if flag_err then
+    return nil, flag_err
+  end
+  if title_changes and (title == "" or initial) then
+    return nil, "invalid-flag"
+  end
+
   if mode == "apps" then
     return {
       mode = "apps",
@@ -365,6 +376,7 @@ local function validate_match(raw_match)
       title = title,
       titleMode = title_mode,
       initial = initial,
+      titleChanges = title_changes,
     }, nil
   end
   return {
@@ -373,6 +385,7 @@ local function validate_match(raw_match)
     title = title,
     titleMode = title_mode,
     initial = initial,
+    titleChanges = title_changes,
   }, nil
 end
 
